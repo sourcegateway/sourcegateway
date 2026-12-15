@@ -10,7 +10,7 @@ workflows:
     '.github/workflows/release.yaml':
         - 'actions/attest-build-provenance@v2.4.0'
         - 'actions/checkout@v7.0.1'
-        - 'anchore/sbom-action@v0.20.6'
+        - 'anchore/sbom-action@v0.24.4'
         - 'jdx/mise-action@v5.6.0'
         - 'sigstore/cosign-installer@v3.8.2'
     '.github/workflows/website-sync.yaml':
@@ -50,9 +50,9 @@ dependencies:
         commit: 'sha1-3a2844b7e9c422d3c10d287c895573f7108da1b3'
         owner_id: 44036562
         repo_id: 205262760
-    'anchore/sbom-action@v0.20.6':
-        ref: 'v0.20.6'
-        commit: 'sha1-f8bdd1d8ac5e901a77a92f111440fdb1b593736b'
+    'anchore/sbom-action@v0.24.4':
+        ref: 'v0.24.4'
+        commit: 'sha1-dfcb83b97731532d72be422cbc51ee64adb6fd56'
         owner_id: 16208487
         repo_id: 399925381
     'github/gh-actions-lock@verify/v0.5.1':
