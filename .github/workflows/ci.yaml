@@ -16,6 +16,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
       - uses: jdx/mise-action@v4.3.0
       - name: Install system dependencies
         run: |
@@ -33,3 +35,15 @@ jobs:
         env:
           GOPROXY: "off"
         run: make e2e
+
+  # Fails if actions.lock is missing an action, or a locked commit can't be
+  # verified upstream
+  verify_actions_lock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
+
+      - uses: github/gh-actions-lock@verify/v0.5.1

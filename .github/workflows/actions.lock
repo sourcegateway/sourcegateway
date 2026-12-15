@@ -5,6 +5,7 @@ version: 'v0.0.3'
 workflows:
     '.github/workflows/ci.yaml':
         - 'actions/checkout@v4.2.2'
+        - 'github/gh-actions-lock@verify/v0.5.1'
         - 'jdx/mise-action@v4.3.0'
     '.github/workflows/release.yaml':
         - 'actions/attest-build-provenance@v2.4.0'
@@ -54,6 +55,11 @@ dependencies:
         commit: 'sha1-f8bdd1d8ac5e901a77a92f111440fdb1b593736b'
         owner_id: 16208487
         repo_id: 399925381
+    'github/gh-actions-lock@verify/v0.5.1':
+        ref: 'verify/v0.5.1'
+        commit: 'sha1-5fa07d19c267d19e29f4341f10fdf7f516375038'
+        owner_id: 9919
+        repo_id: 1217640442
     'jdx/mise-action@v4.3.0':
         ref: 'v4.3.0'
         commit: 'sha1-c2a87611a18de5b3828c5652fe268e992400cb5c'
