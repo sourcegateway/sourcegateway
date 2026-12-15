@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Chainguard Git 2.55.0-r4: non-root runtime with HTTPS transport and CA roots.
-FROM cgr.dev/chainguard/git@sha256:a0c528fc6d95704bb890e91448c2e25bf7193bb0e56559be8620180a675b6930
+FROM cgr.dev/chainguard/git@sha256:a092018b4c6a633b57adadc37c58529b6ca00142eaaa6a7349b0b04b7e8ed8c0
 
 ARG TARGETOS
 ARG TARGETARCH
