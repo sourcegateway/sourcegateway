@@ -58,7 +58,7 @@ jobs:
       packages: write
       attestations: write
     steps:
-      - uses: actions/checkout@v4.2.2
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ needs.ci.outputs.sha }}
       - uses: jdx/mise-action@v4.3.0
