@@ -34,9 +34,8 @@ help: ## Show available targets
 
 setup: setup-tools ## Install pinned development tools and Git hooks
 	@mkdir -p .git/hooks
-	@cp scripts/git-hooks/pre-commit .git/hooks/pre-commit
-	@cp scripts/git-hooks/commit-msg .git/hooks/commit-msg
-	@chmod +x .git/hooks/pre-commit .git/hooks/commit-msg
+	@ln -sf ../../scripts/git-hooks/pre-commit .git/hooks/pre-commit
+	@ln -sf ../../scripts/git-hooks/commit-msg .git/hooks/commit-msg
 	@echo "Source Gateway development tools are ready."
 
 setup-tools: ## Install pinned development tools with mise and Go
