@@ -68,7 +68,7 @@ jobs:
         run: |
           echo "BUILD_DATE=$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >>"$GITHUB_ENV"
           echo "COMMIT_DATE=$(git show -s --format=%cI HEAD)" >>"$GITHUB_ENV"
-      - uses: anchore/sbom-action/download-syft@v0.20.6
+      - uses: anchore/sbom-action/download-syft@v0.24.4
         with:
           syft-version: v1.29.0
       - uses: sigstore/cosign-installer@v3.8.2
