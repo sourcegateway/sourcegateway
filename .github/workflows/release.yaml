@@ -103,7 +103,7 @@ jobs:
           DIGEST: ${{ steps.image.outputs.digest }}
         run: cosign sign --yes "ghcr.io/sourcegateway/sourcegateway@$DIGEST"
       - name: Attest image digest
-        uses: actions/attest-build-provenance@v2.4.0
+        uses: actions/attest-build-provenance@v4.2.2
         with:
           subject-name: ghcr.io/sourcegateway/sourcegateway
           subject-digest: ${{ steps.image.outputs.digest }}
@@ -122,7 +122,7 @@ jobs:
           cosign attest --yes --type spdxjson --predicate "dist/chart/sourcegateway-$version.spdx.json" "ghcr.io/sourcegateway/charts/sourcegateway@$digest"
           echo "digest=$digest" >>"$GITHUB_OUTPUT"
       - name: Attest Helm chart digest
-        uses: actions/attest-build-provenance@v2.4.0
+        uses: actions/attest-build-provenance@v4.2.2
         with:
           subject-name: ghcr.io/sourcegateway/charts/sourcegateway
           subject-digest: ${{ steps.chart.outputs.digest }}
