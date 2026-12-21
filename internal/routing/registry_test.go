@@ -20,8 +20,8 @@ func TestRequestGateDrainsAndRejectsNewRequests(t *testing.T) {
 	drained := make(chan error, 1)
 	go func() { drained <- gate.CloseAndWait(context.Background()) }()
 	select {
-	case <-drained:
-		t.Fatal("CloseAndWait() returned before active request drained")
+	case err := <-drained:
+		t.Fatalf("CloseAndWait() returned %v before active request drained", err)
 	case <-time.After(20 * time.Millisecond):
 	}
 	if _, ok := gate.Acquire(); ok {
