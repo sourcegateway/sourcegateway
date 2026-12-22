@@ -50,6 +50,7 @@ type ObjectSource struct {
 	Capacity           int64
 	TTL                time.Duration
 	Requests           *RequestGate
+	ProviderRequests   *RequestGate // Held while using Provider so a replaced Provider is closed only after its requests finish.
 	CredentialRevision string
 }
 
@@ -60,6 +61,11 @@ type RequestGate struct {
 	active  int
 	closing bool
 	drained chan struct{}
+}
+
+// NewRequestGate creates an open request gate that no registry owns.
+func NewRequestGate() *RequestGate {
+	return newRequestGate("")
 }
 
 // newRequestGate creates an open request gate owned under key.

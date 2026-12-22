@@ -30,14 +30,11 @@ import (
 	"sync"
 	"time"
 
-	"cloud.google.com/go/storage"
-	"github.com/aws/smithy-go"
 	"github.com/sourcegateway/sourcegateway/internal/auth"
 	"github.com/sourcegateway/sourcegateway/internal/objectcache"
 	"github.com/sourcegateway/sourcegateway/internal/objectstore"
 	"github.com/sourcegateway/sourcegateway/internal/policy"
 	"github.com/sourcegateway/sourcegateway/internal/routing"
-	"google.golang.org/api/googleapi"
 )
 
 var keyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`)
@@ -207,13 +204,12 @@ func (h *s3Handler) ServeHTTP(response http.ResponseWriter, request *http.Reques
 		writeS3Error(response, http.StatusBadRequest, "InvalidURI")
 		return
 	}
-	source := h.registry.Load().Objects[bucket]
-	if source == nil {
+	source, release, found := h.acquireSource(bucket)
+	if !found {
 		writeS3Error(response, http.StatusNotFound, "NoSuchBucket")
 		return
 	}
-	release, acquired := source.Requests.Acquire()
-	if !acquired {
+	if release == nil {
 		writeS3Error(response, http.StatusServiceUnavailable, "ServiceUnavailable")
 		return
 	}
@@ -231,6 +227,28 @@ func (h *s3Handler) ServeHTTP(response http.ResponseWriter, request *http.Reques
 		return
 	}
 	h.object(response, request, source, key)
+}
+
+// acquireSource loads the routed bucket and holds both its request gate and its provider until release is called.
+// found is false for an unknown bucket, and release is nil when the bucket is draining.
+func (h *s3Handler) acquireSource(bucket string) (source *routing.ObjectSource, release func(), found bool) {
+	// A provider stops admitting requests only after a snapshot without it is published, so reloading finds its replacement.
+	for range 3 {
+		source = h.registry.Load().Objects[bucket]
+		if source == nil {
+			return nil, nil, false
+		}
+		releaseSource, acquired := source.Requests.Acquire()
+		if !acquired {
+			return source, nil, true
+		}
+		releaseProvider, acquired := source.ProviderRequests.Acquire()
+		if acquired {
+			return source, func() { releaseProvider(); releaseSource() }, true
+		}
+		releaseSource()
+	}
+	return source, nil, true
 }
 
 // listBuckets returns only buckets visible to the caller.
@@ -371,7 +389,7 @@ func (h *s3Handler) object(response http.ResponseWriter, request *http.Request, 
 	case http.MethodDelete:
 		ctx, cancel := providerContext(request)
 		defer cancel()
-		if err := source.Provider.Delete(ctx, key); err != nil && !providerNotFound(err) {
+		if err := source.Provider.Delete(ctx, key); err != nil && !errors.Is(err, objectstore.ErrNotFound) {
 			h.cache.Remove(source.Bucket, key)
 			h.mutationProviderError(response, err)
 			return
@@ -792,7 +810,7 @@ func (h *s3Handler) deleteObjects(response http.ResponseWriter, request *http.Re
 		ctx, cancel := providerContext(request)
 		err := source.Provider.Delete(ctx, object.Key)
 		cancel()
-		if err != nil && !providerNotFound(err) {
+		if err != nil && !errors.Is(err, objectstore.ErrNotFound) {
 			h.cache.Remove(source.Bucket, object.Key)
 			if mutationOutcomeUnknown(err) {
 				h.logger.Warn("provider request failed", "class", "OperationOutcomeUnknown")
@@ -926,28 +944,15 @@ func (h *s3Handler) readProviderError(response http.ResponseWriter, err error) {
 // providerError maps provider failures to a small redacted S3 error vocabulary.
 func (h *s3Handler) providerError(response http.ResponseWriter, err error) {
 	status, code := http.StatusServiceUnavailable, "ServiceUnavailable"
-	if providerNotFound(err) {
+	switch {
+	case errors.Is(err, objectstore.ErrNotFound):
 		status, code = http.StatusNotFound, "NoSuchKey"
-	} else if errors.Is(err, objectstore.ErrPreconditionFailed) {
+	case errors.Is(err, objectstore.ErrPreconditionFailed):
 		status, code = http.StatusPreconditionFailed, "PreconditionFailed"
-	}
-	var apiError smithy.APIError
-	if errors.As(err, &apiError) {
-		switch apiError.ErrorCode() {
-		case "NoSuchKey", "NotFound", "404":
-			status, code = http.StatusNotFound, "NoSuchKey"
-		case "PreconditionFailed", "412":
-			status, code = http.StatusPreconditionFailed, "PreconditionFailed"
-		}
-	}
-	var googleError *googleapi.Error
-	if errors.As(err, &googleError) {
-		switch googleError.Code {
-		case http.StatusNotFound:
-			status, code = http.StatusNotFound, "NoSuchKey"
-		case http.StatusPreconditionFailed:
-			status, code = http.StatusPreconditionFailed, "PreconditionFailed"
-		}
+	case errors.Is(err, objectstore.ErrConditionalRequestConflict):
+		status, code = http.StatusConflict, "ConditionalRequestConflict"
+	case errors.Is(err, objectstore.ErrInvalidRange):
+		status, code = http.StatusRequestedRangeNotSatisfiable, "InvalidRange"
 	}
 	h.logger.Warn("provider request failed", "class", code)
 	writeS3Error(response, status, code)
@@ -967,33 +972,14 @@ func (h *s3Handler) mutationProviderError(response http.ResponseWriter, err erro
 	}{Code: "OperationOutcomeUnknown", Message: "The upstream may have applied this mutation; inspect authoritative state before retrying."})
 }
 
-// mutationOutcomeUnknown reports whether an error occurred after mutation dispatch without a definitive rejection.
+// mutationOutcomeUnknown reports whether a mutation failed without a definitive upstream rejection.
 func mutationOutcomeUnknown(err error) bool {
-	if errors.Is(err, objectstore.ErrMutationOutcomeUnknown) {
-		return true
+	for _, rejected := range []error{objectstore.ErrNotFound, objectstore.ErrPreconditionFailed, objectstore.ErrConditionalRequestConflict, objectstore.ErrInvalidRange} {
+		if errors.Is(err, rejected) {
+			return false
+		}
 	}
-	if errors.Is(err, objectstore.ErrPreconditionFailed) || providerNotFound(err) {
-		return false
-	}
-	var apiError smithy.APIError
-	if errors.As(err, &apiError) && (apiError.ErrorCode() == "PreconditionFailed" || apiError.ErrorCode() == "412" || apiError.ErrorCode() == "NoSuchKey" || apiError.ErrorCode() == "NotFound" || apiError.ErrorCode() == "404") {
-		return false
-	}
-	var googleError *googleapi.Error
-	return !errors.As(err, &googleError) || googleError.Code != http.StatusPreconditionFailed && googleError.Code != http.StatusNotFound
-}
-
-// providerNotFound recognizes object absence across supported providers.
-func providerNotFound(err error) bool {
-	if errors.Is(err, storage.ErrObjectNotExist) {
-		return true
-	}
-	var apiError smithy.APIError
-	if errors.As(err, &apiError) && (apiError.ErrorCode() == "NoSuchKey" || apiError.ErrorCode() == "NotFound" || apiError.ErrorCode() == "404") {
-		return true
-	}
-	var googleError *googleapi.Error
-	return errors.As(err, &googleError) && googleError.Code == http.StatusNotFound
+	return true
 }
 
 // validKey accepts portable object keys without empty or relative path segments.
@@ -1075,8 +1061,11 @@ func normalizeByteRange(value string, size int64) (string, string, error) {
 	return normalized, contentRange, nil
 }
 
-// quoteETag returns an ETag with exactly one surrounding pair of quotes.
+// quoteETag returns a strong ETag with exactly one surrounding pair of quotes and leaves weak ETags unchanged.
 func quoteETag(etag string) string {
+	if strings.HasPrefix(etag, `W/"`) {
+		return etag
+	}
 	return `"` + strings.Trim(etag, `"`) + `"`
 }
 

@@ -416,7 +416,7 @@ func (h *s3Handler) completeMultipartUpload(response http.ResponseWriter, reques
 	cleanupMultipartUploads([]*multipartUpload{upload})
 	// The assembled object only exists upstream, so evict any previous local value.
 	h.cache.Remove(source.Bucket, key)
-	writeXML(response, http.StatusOK, completeMultipartUploadResult{Bucket: source.Bucket, Key: key, ETag: info.ETag})
+	writeXML(response, http.StatusOK, completeMultipartUploadResult{Bucket: source.Bucket, Key: key, ETag: quoteETag(info.ETag)})
 }
 
 // abortMultipartUpload releases all local parts without changing the upstream object.

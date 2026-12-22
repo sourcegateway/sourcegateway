@@ -22,11 +22,17 @@ import (
 	"github.com/sourcegateway/sourcegateway/internal/config"
 )
 
+// ErrNotFound reports that the upstream bucket or object does not exist.
+var ErrNotFound = errors.New("not found")
+
 // ErrPreconditionFailed reports an unsatisfied conditional object operation.
 var ErrPreconditionFailed = errors.New("precondition failed")
 
-// ErrMutationOutcomeUnknown reports that an upstream mutation may have committed.
-var ErrMutationOutcomeUnknown = errors.New("mutation outcome unknown")
+// ErrConditionalRequestConflict reports that a conflicting operation rejected a conditional write without applying it.
+var ErrConditionalRequestConflict = errors.New("conditional request conflict")
+
+// ErrInvalidRange reports that a requested byte range cannot be satisfied by the object.
+var ErrInvalidRange = errors.New("invalid range")
 
 // ObjectInfo describes an object returned by a provider.
 type ObjectInfo struct {
@@ -137,6 +143,18 @@ func CredentialRevision(cfg *config.Config, namespace string, backend v1alpha1.O
 		_, _ = digest.Write(contents[name])
 	}
 	return hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+// mappedReadCloser translates provider SDK errors returned while streaming an object body.
+type mappedReadCloser struct {
+	io.ReadCloser
+	mapError func(error) error
+}
+
+// Read reads from the provider body and maps any SDK error it returns.
+func (r *mappedReadCloser) Read(buffer []byte) (int, error) {
+	n, err := r.ReadCloser.Read(buffer)
+	return n, r.mapError(err)
 }
 
 // sameOriginRedirect limits redirects to three hops within the original origin.

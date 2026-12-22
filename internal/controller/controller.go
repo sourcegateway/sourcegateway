@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -152,10 +153,19 @@ func (r *Reconciler) rebuild(ctx context.Context) error {
 		}
 	}
 	if err := r.retireSources(ctx, current, next); err != nil {
+		// next won't be published, so close the providers this reconcile
+		// created for it. They have served no requests. Providers reused
+		// from current are still serving, so they stay open.
+		for _, source := range next.Objects {
+			if !usesProvider(current, source.Provider) {
+				closeProvider(source.Provider)
+			}
+		}
 		return err
 	}
 	// Publish serving state before advertising resource status.
 	r.Registry.Publish(next)
+	closeReplacedProviders(current, next)
 	for _, update := range gitStatuses {
 		if err := r.updateGitStatus(ctx, update.repository, update.status); err != nil && !apierrors.IsConflict(err) {
 			controllerruntime.LoggerFrom(ctx).Error(err, "GitRepository status update failed", "namespace", update.repository.Namespace, "name", update.repository.Name)
@@ -457,8 +467,9 @@ func (r *Reconciler) reconcileBucket(ctx context.Context, bucket *v1alpha1.Objec
 	}
 	// Preserve clients while their backend and credential material are unchanged.
 	var objectProvider objectstore.ObjectProvider
+	var providerRequests *routing.RequestGate
 	if old := current.Objects[name]; old != nil && old.Namespace == bucket.Namespace && old.Name == bucket.Name && reflect.DeepEqual(old.Backend, backend) && old.CredentialRevision == credentialRevision {
-		objectProvider = old.Provider
+		objectProvider, providerRequests = old.Provider, old.ProviderRequests
 	} else if backend.Provider == "s3" {
 		objectProvider, err = objectstore.NewS3(ctx, r.Config, bucket.Namespace, backend)
 	} else {
@@ -484,10 +495,17 @@ func (r *Reconciler) reconcileBucket(ctx context.Context, bucket *v1alpha1.Objec
 		readyReason = "UpstreamUnavailable"
 	}
 	if err == nil {
+		if providerRequests == nil {
+			providerRequests = routing.NewRequestGate()
+		}
 		next.Objects[name] = &routing.ObjectSource{
 			Namespace: bucket.Namespace, Name: bucket.Name, Bucket: name, Backend: backend, Policy: compiled, Provider: objectProvider,
-			Capacity: capacity, TTL: bucket.Spec.Cache.TTL.Duration, Requests: r.Registry.RequestGate(sourceKey), CredentialRevision: credentialRevision,
+			Capacity: capacity, TTL: bucket.Spec.Cache.TTL.Duration, Requests: r.Registry.RequestGate(sourceKey), ProviderRequests: providerRequests,
+			CredentialRevision: credentialRevision,
 		}
+	} else if providerRequests == nil && objectProvider != nil {
+		// A new provider that is never published has served no requests.
+		closeProvider(objectProvider)
 	}
 	setCondition(&status.Conditions, bucket.Generation, "Ready", err == nil, readyReason)
 	return status, true, nil
@@ -525,6 +543,40 @@ func (r *Reconciler) retireSources(ctx context.Context, current, next *routing.S
 		r.RetainObjectBuckets(buckets)
 	}
 	return nil
+}
+
+// closeReplacedProviders closes the cloud clients that the newly published
+// snapshot (next) no longer uses, after the previous snapshot (current) has
+// finished its requests on them. A request that picks up a replaced client
+// just as it starts closing retries with next, so a replaced client gets no
+// new requests while it waits to close.
+func closeReplacedProviders(current, next *routing.Snapshot) {
+	for _, source := range current.Objects {
+		if usesProvider(next, source.Provider) {
+			continue
+		}
+		go func() {
+			_ = source.ProviderRequests.CloseAndWait(context.Background())
+			closeProvider(source.Provider)
+		}()
+	}
+}
+
+// usesProvider reports whether any bucket in snapshot uses provider.
+func usesProvider(snapshot *routing.Snapshot, provider objectstore.ObjectProvider) bool {
+	for _, source := range snapshot.Objects {
+		if source.Provider == provider {
+			return true
+		}
+	}
+	return false
+}
+
+// closeProvider releases a provider's client when it owns one.
+func closeProvider(provider objectstore.ObjectProvider) {
+	if closer, ok := provider.(io.Closer); ok {
+		_ = closer.Close()
+	}
 }
 
 // cleanupGitStorage removes mirrors and interrupted refreshes without a configured route.

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"cloud.google.com/go/storage"
 	"github.com/sourcegateway/sourcegateway/api/v1alpha1"
 	"github.com/sourcegateway/sourcegateway/internal/config"
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
 	"google.golang.org/api/transport"
@@ -66,31 +68,27 @@ func NewGCS(ctx context.Context, cfg *config.Config, namespace string, backend v
 // HeadBucket checks that the configured bucket is accessible.
 func (p *gcsProvider) HeadBucket(ctx context.Context) error {
 	_, err := p.bucket.Attrs(ctx)
-	return err
+	return gcsError(err)
 }
 
-// List returns one page of objects and common prefixes.
+// List returns one page of at most max objects and common prefixes, with a token that resumes after the last entry.
 func (p *gcsProvider) List(ctx context.Context, prefix, delimiter, token string, max int32) (ListResult, error) {
-	query := &storage.Query{Prefix: prefix, Delimiter: delimiter}
-	objectIterator := p.bucket.Objects(ctx, query)
-	objectIterator.PageInfo().Token = token
-	objectIterator.PageInfo().MaxSize = int(max)
-	result := ListResult{}
-	for len(result.Objects)+len(result.Prefixes) < int(max) {
-		attrs, err := objectIterator.Next()
-		if errors.Is(err, iterator.Done) {
-			break
-		}
-		if err != nil {
-			return ListResult{}, err
-		}
+	if max <= 0 {
+		return ListResult{NextToken: token}, nil
+	}
+	var entries []*storage.ObjectAttrs
+	nextToken, err := iterator.NewPager(p.bucket.Objects(ctx, &storage.Query{Prefix: prefix, Delimiter: delimiter}), int(max), token).NextPage(&entries)
+	if err != nil {
+		return ListResult{}, gcsError(err)
+	}
+	result := ListResult{NextToken: nextToken}
+	for _, attrs := range entries {
 		if attrs.Prefix != "" {
 			result.Prefixes = append(result.Prefixes, attrs.Prefix)
 		} else {
 			result.Objects = append(result.Objects, objectInfo(attrs))
 		}
 	}
-	result.NextToken = objectIterator.PageInfo().Token
 	return result, nil
 }
 
@@ -98,7 +96,7 @@ func (p *gcsProvider) List(ctx context.Context, prefix, delimiter, token string,
 func (p *gcsProvider) Head(ctx context.Context, key string) (ObjectInfo, error) {
 	attrs, err := p.bucket.Object(key).Attrs(ctx)
 	if err != nil {
-		return ObjectInfo{}, err
+		return ObjectInfo{}, gcsError(err)
 	}
 	return objectInfo(attrs), nil
 }
@@ -120,7 +118,7 @@ func (p *gcsProvider) Get(ctx context.Context, key, byteRange string) (io.ReadCl
 		reader, err = object.NewRangeReader(ctx, offset, end-offset+1)
 	}
 	if err != nil {
-		return nil, ObjectInfo{}, err
+		return nil, ObjectInfo{}, gcsError(err)
 	}
 	size := reader.Attrs.Size
 	if byteRange != "" {
@@ -129,7 +127,7 @@ func (p *gcsProvider) Get(ctx context.Context, key, byteRange string) (io.ReadCl
 		end, _ := strconv.ParseInt(rawEnd, 10, 64)
 		size = end - start + 1
 	}
-	return reader, ObjectInfo{Key: key, Size: size, ETag: strconv.FormatInt(reader.Attrs.Generation, 10), LastModified: reader.Attrs.LastModified}, nil
+	return &mappedReadCloser{ReadCloser: reader, mapError: gcsError}, ObjectInfo{Key: key, Size: size, ETag: strconv.FormatInt(reader.Attrs.Generation, 10), LastModified: reader.Attrs.LastModified}, nil
 }
 
 // Put writes exactly size bytes to key subject to options.
@@ -143,26 +141,25 @@ func (p *gcsProvider) Put(ctx context.Context, key string, body io.Reader, size 
 	writer := object.NewWriter(writeContext)
 	writer.ContentType = options.ContentType
 	writer.ChunkSize = 0
-	var copyErr error
-	if size < 0 {
-		_, copyErr = io.Copy(writer, body)
-	} else {
-		_, copyErr = io.CopyN(writer, body, size)
-	}
-	if copyErr != nil {
+	if _, copyErr := io.CopyN(writer, body, size); copyErr != nil {
 		cancel()
 		_ = writer.Close()
-		return ObjectInfo{}, copyErr
+		return ObjectInfo{}, gcsError(copyErr)
 	}
 	if err := writer.Close(); err != nil {
-		return ObjectInfo{}, err
+		return ObjectInfo{}, gcsError(err)
 	}
 	return objectInfo(writer.Attrs()), nil
 }
 
+// Close releases the provider's GCS client; the provider must not be used afterwards.
+func (p *gcsProvider) Close() error {
+	return p.client.Close()
+}
+
 // Delete removes key.
 func (p *gcsProvider) Delete(ctx context.Context, key string) error {
-	return p.bucket.Object(key).Retryer(storage.WithPolicy(storage.RetryNever)).Delete(ctx)
+	return gcsError(p.bucket.Object(key).Retryer(storage.WithPolicy(storage.RetryNever)).Delete(ctx))
 }
 
 // Copy copies an object within the bucket subject to options.
@@ -177,7 +174,7 @@ func (p *gcsProvider) Copy(ctx context.Context, source, destination string, opti
 	}
 	attrs, err := destinationObject.CopierFrom(sourceObject).Run(ctx)
 	if err != nil {
-		return ObjectInfo{}, err
+		return ObjectInfo{}, gcsError(err)
 	}
 	return objectInfo(attrs), nil
 }
@@ -243,4 +240,27 @@ func objectInfo(attrs *storage.ObjectAttrs) ObjectInfo {
 		modified = time.Now()
 	}
 	return ObjectInfo{Key: attrs.Name, Size: attrs.Size, ETag: strconv.FormatInt(attrs.Generation, 10), LastModified: modified}
+}
+
+// gcsError converts GCS errors that callers need to tell apart, such as a
+// missing object, into this package's errors like ErrNotFound, so callers can
+// check them with errors.Is without knowing the cloud. The original error is
+// kept for its message. Other errors are returned unchanged.
+func gcsError(err error) error {
+	if errors.Is(err, storage.ErrObjectNotExist) {
+		return fmt.Errorf("%w: %w", ErrNotFound, err)
+	}
+	var googleError *googleapi.Error
+	if !errors.As(err, &googleError) {
+		return err
+	}
+	switch googleError.Code {
+	case http.StatusNotFound:
+		return fmt.Errorf("%w: %w", ErrNotFound, err)
+	case http.StatusPreconditionFailed:
+		return fmt.Errorf("%w: %w", ErrPreconditionFailed, err)
+	case http.StatusRequestedRangeNotSatisfiable:
+		return fmt.Errorf("%w: %w", ErrInvalidRange, err)
+	}
+	return err
 }

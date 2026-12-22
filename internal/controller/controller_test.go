@@ -15,6 +15,7 @@ import (
 
 	"github.com/sourcegateway/sourcegateway/api/v1alpha1"
 	"github.com/sourcegateway/sourcegateway/internal/config"
+	"github.com/sourcegateway/sourcegateway/internal/objectstore"
 	"github.com/sourcegateway/sourcegateway/internal/routing"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -232,5 +233,56 @@ func TestCleanupGitStorageRetainsOnlyRoutedMirrors(t *testing.T) {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("orphan %q remains: %v", path, err)
 		}
+	}
+}
+
+// closingProvider is an object provider that reports when Close is called.
+type closingProvider struct {
+	objectstore.ObjectProvider
+	closed chan struct{}
+}
+
+// Close records that the provider was released.
+func (p *closingProvider) Close() error {
+	close(p.closed)
+	return nil
+}
+
+// TestCloseReplacedProvidersWaitsForInFlightRequests checks that only replaced providers close, and only after their requests finish.
+func TestCloseReplacedProvidersWaitsForInFlightRequests(t *testing.T) {
+	kept := &closingProvider{closed: make(chan struct{})}
+	replaced := &closingProvider{closed: make(chan struct{})}
+	keptRequests, replacedRequests := routing.NewRequestGate(), routing.NewRequestGate()
+	current := &routing.Snapshot{Objects: map[string]*routing.ObjectSource{
+		"kept":     {Provider: kept, ProviderRequests: keptRequests},
+		"replaced": {Provider: replaced, ProviderRequests: replacedRequests},
+	}}
+	next := &routing.Snapshot{Objects: map[string]*routing.ObjectSource{
+		"kept":     {Provider: kept, ProviderRequests: keptRequests},
+		"replaced": {Provider: &closingProvider{closed: make(chan struct{})}, ProviderRequests: routing.NewRequestGate()},
+	}}
+	release, acquired := replacedRequests.Acquire()
+	if !acquired {
+		t.Fatal("request gate rejected an in-flight request")
+	}
+	closeReplacedProviders(current, next)
+	select {
+	case <-replaced.closed:
+		t.Fatal("replaced provider closed while a request was using it")
+	case <-time.After(20 * time.Millisecond):
+	}
+	if _, acquired := replacedRequests.Acquire(); acquired {
+		t.Fatal("replaced provider admitted a new request")
+	}
+	release()
+	select {
+	case <-replaced.closed:
+	case <-time.After(time.Second):
+		t.Fatal("replaced provider was not closed after its requests finished")
+	}
+	select {
+	case <-kept.closed:
+		t.Fatal("provider still in the next snapshot was closed")
+	default:
 	}
 }
