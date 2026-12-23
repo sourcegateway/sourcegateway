@@ -9,8 +9,8 @@ umask 077
 : "${DEV_ROOT:?DEV_ROOT is required}"
 storage_directory=${SOURCEGATEWAY_DEV_STORAGE:-$DEV_ROOT/storage}
 s3_directory=${SOURCEGATEWAY_DEV_S3_STORAGE:-$DEV_ROOT/weed}
-mkdir -p "$DEV_ROOT" "$DEV_ROOT/git" "$storage_directory" "$s3_directory" "$DEV_ROOT/secrets/dev-git" "$DEV_ROOT/secrets/dev-s3"
-chmod 700 "$DEV_ROOT/secrets" "$DEV_ROOT/secrets/dev-git" "$DEV_ROOT/secrets/dev-s3"
+mkdir -p "$DEV_ROOT" "$DEV_ROOT/git" "$DEV_ROOT/zot" "$storage_directory" "$s3_directory" "$DEV_ROOT/secrets/dev-git" "$DEV_ROOT/secrets/dev-s3" "$DEV_ROOT/secrets/dev-registry-s3"
+chmod 700 "$DEV_ROOT/secrets" "$DEV_ROOT/secrets/dev-git" "$DEV_ROOT/secrets/dev-s3" "$DEV_ROOT/secrets/dev-registry-s3"
 
 # Generate one short-lived CA and localhost serving pair when the set is incomplete.
 certificates_ready=true
@@ -75,18 +75,23 @@ EOF
 	trap - EXIT
 fi
 
-# Envtest signs local ServiceAccount tokens with this independent RSA key.
-if [[ ! -s "$DEV_ROOT/service-account.key" ]]; then
-	openssl genrsa -out "$DEV_ROOT/service-account.key" 2048 >/dev/null
-fi
-chmod 600 "$DEV_ROOT/ca.crt" "$DEV_ROOT/ca.key" "$DEV_ROOT/tls.crt" "$DEV_ROOT/tls.key" "$DEV_ROOT/service-account.key"
+# Envtest signs local ServiceAccount tokens with this independent RSA key, and
+# the development OIDC issuer signs user ID tokens with another.
+for name in service-account.key oidc.key; do
+	if [[ ! -s "$DEV_ROOT/$name" ]]; then
+		openssl genrsa -out "$DEV_ROOT/$name" 2048 >/dev/null
+	fi
+done
+chmod 600 "$DEV_ROOT/ca.crt" "$DEV_ROOT/ca.key" "$DEV_ROOT/tls.crt" "$DEV_ROOT/tls.key" "$DEV_ROOT/service-account.key" "$DEV_ROOT/oidc.key"
 
 printf '%s\n' 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' >"$DEV_ROOT/secrets/encryption-key"
 printf '%s\n' dev >"$DEV_ROOT/secrets/dev-git/username"
 printf '%s\n' dev >"$DEV_ROOT/secrets/dev-git/token"
 printf '%s\n' dev >"$DEV_ROOT/secrets/dev-s3/access-key-id"
 printf '%s\n' dev >"$DEV_ROOT/secrets/dev-s3/secret-access-key"
-chmod 600 "$DEV_ROOT/secrets/encryption-key" "$DEV_ROOT/secrets/dev-git/"* "$DEV_ROOT/secrets/dev-s3/"*
+printf '%s\n' dev >"$DEV_ROOT/secrets/dev-registry-s3/access-key-id"
+printf '%s\n' dev >"$DEV_ROOT/secrets/dev-registry-s3/secret-access-key"
+chmod 600 "$DEV_ROOT/secrets/encryption-key" "$DEV_ROOT/secrets/dev-git/"* "$DEV_ROOT/secrets/dev-s3/"* "$DEV_ROOT/secrets/dev-registry-s3/"*
 
 cat >"$DEV_ROOT/config.jsonc" <<EOF
 {
@@ -99,9 +104,11 @@ cat >"$DEV_ROOT/config.jsonc" <<EOF
   "storageDirectory": "$storage_directory",
   "tlsCertificateFile": "$DEV_ROOT/tls.crt",
   "tlsPrivateKeyFile": "$DEV_ROOT/tls.key",
+  "oidcIssuers": [{"issuerURL": "https://127.0.0.1:9444", "clientID": "sourcegateway-dev", "usernameClaim": "email", "caFile": "$DEV_ROOT/ca.crt"}],
   "credentials": {
     "gitRepository": {"dev-git": {"kind": "githubUser", "namespaces": ["agents"], "origin": "https://127.0.0.1:9443"}},
-    "objectStorageBucket": {"dev-s3": {"kind": "awsAccessKey", "namespaces": ["agents"], "origin": "http://127.0.0.1:8333"}}
+    "objectStorageBucket": {"dev-s3": {"kind": "awsAccessKey", "namespaces": ["agents"], "origin": "http://127.0.0.1:8333"}},
+    "containerRegistry": {"dev-registry-s3": {"kind": "awsAccessKey", "namespaces": ["agents"], "origin": "http://127.0.0.1:8333"}}
   }
 }
 EOF

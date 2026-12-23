@@ -1,10 +1,12 @@
 # Source Gateway
 
-Source Gateway is a pull-through cache and forward proxy for Git and object
-storage on Kubernetes. Workloads use ServiceAccount tokens, and Custom Resources
-for `GitRepository` or `ObjectStorageBucket` support CEL-based policies for RBAC.
-The object storage client uses an S3-compatible API, and can connect upstream to
-S3 or GCS. Upstream credentials are mounted as files, preferably from
+Source Gateway is a pull-through cache and forward proxy for Git, object
+storage, and OCI container registries on Kubernetes. Workloads use ServiceAccount
+tokens, OIDC users can use ID tokens, and Custom Resources for `GitRepository`, `ObjectStorageBucket`, or
+`ContainerRegistry` support CEL-based policies for RBAC. The object storage client
+uses an S3-compatible API, and can connect upstream to S3 or GCS. Container
+registries serve the OCI Distribution API backed by an upstream registry or by
+Podplane Registry-compatible image layouts in S3 or GCS. Upstream credentials are mounted as files, preferably from
 operator-managed Secrets Store CSI volumes.
 
 ## Deployment

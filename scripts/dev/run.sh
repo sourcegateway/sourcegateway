@@ -9,4 +9,4 @@ export NONO_NO_UPDATE_CHECK=1
 while [[ ! -s "$DEV_ROOT/kubeconfig" ]]; do sleep 0.1; done
 export KUBECONFIG="$DEV_ROOT/kubeconfig"
 export GIT_SSL_CAINFO="$DEV_ROOT/ca.crt"
-exec bin/sourcegateway --config="$DEV_ROOT/config.jsonc" --allow-insecure-upstream=http://127.0.0.1:8333
+exec bin/sourcegateway --config="$DEV_ROOT/config.jsonc" --allow-insecure-upstream=http://127.0.0.1:8333 --allow-insecure-upstream=http://127.0.0.1:5000

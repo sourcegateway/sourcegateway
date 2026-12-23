@@ -6,7 +6,9 @@ package config
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +30,9 @@ const (
 	DefaultGCSOrigin            = "https://storage.googleapis.com"
 	DefaultGitHubUserAnnotation = "sourcegateway.dev/github-user"
 	DefaultMaxObjectSize        = "15Mi"
+	DefaultMaxBlobSize          = "4Gi"
+	DefaultOIDCUsernameClaim    = "sub"
+	DefaultOIDCGroupsClaim      = "groups"
 )
 
 // Config contains validated runtime settings.
@@ -35,6 +40,7 @@ type Config struct {
 	TokenAudience        string      `json:"tokenAudience"`
 	ObjectCacheCapacity  string      `json:"objectCacheCapacity"`
 	MaxObjectSize        *string     `json:"maxObjectSize"`
+	MaxBlobSize          *string     `json:"maxBlobSize"`
 	CredentialsDirectory string      `json:"credentialsDirectory"`
 	GitHubUserAnnotation string      `json:"githubUserAnnotation"`
 	ListenAddress        string      `json:"listenAddress,omitempty"`
@@ -42,25 +48,47 @@ type Config struct {
 	StorageDirectory     string      `json:"storageDirectory,omitempty"`
 	TLSCertificateFile   string      `json:"tlsCertificateFile,omitempty"`
 	TLSPrivateKeyFile    string      `json:"tlsPrivateKeyFile,omitempty"`
+	OIDCIssuers          []OIDC      `json:"oidcIssuers,omitempty"`
 	Credentials          Credentials `json:"credentials"`
 
 	CacheCapacity      resource.Quantity `json:"-"`
 	MaxObjectSizeBytes int64             `json:"-"`
+	MaxBlobSizeBytes   int64             `json:"-"`
 	EncryptionKey      []byte            `json:"-"`
+}
+
+// OIDC configures one identity provider whose ID tokens authenticate users on
+// every route, alongside ServiceAccount tokens. Several may be configured, for
+// example to move from one issuer to another.
+type OIDC struct {
+	// IssuerURL must equal the token's iss claim and serve OpenID discovery.
+	IssuerURL string `json:"issuerURL"`
+	// ClientID must appear in the token's aud claim.
+	ClientID string `json:"clientID"`
+	// UsernameClaim names the claim exposed as user.name.
+	UsernameClaim string `json:"usernameClaim,omitempty"`
+	// GroupsClaim names the string-array claim exposed as user.groups.
+	GroupsClaim string `json:"groupsClaim,omitempty"`
+	// CAFile optionally holds PEM roots trusted for the issuer instead of the system roots.
+	CAFile string `json:"caFile,omitempty"`
 }
 
 // Credentials groups source credentials by resource kind.
 type Credentials struct {
 	GitRepository       map[string]Credential `json:"gitRepository,omitempty"`
 	ObjectStorageBucket map[string]Credential `json:"objectStorageBucket,omitempty"`
+	ContainerRegistry   map[string]Credential `json:"containerRegistry,omitempty"`
 }
 
 // Credential describes a credential provider and its namespace scope.
 type Credential struct {
-	Kind                string   `json:"kind"`
-	Namespaces          []string `json:"namespaces"`
-	Origin              string   `json:"origin,omitempty"`
-	SecretProviderClass string   `json:"-"`
+	Kind       string   `json:"kind"`
+	Namespaces []string `json:"namespaces"`
+	Origin     string   `json:"origin,omitempty"`
+	// TokenOrigin is an additional origin that may receive registryBasic
+	// credentials as a Docker token service, such as https://auth.docker.io.
+	TokenOrigin         string `json:"tokenOrigin,omitempty"`
+	SecretProviderClass string `json:"-"`
 }
 
 // Load reads, strictly decodes, defaults, and validates a JSONC configuration.
@@ -74,9 +102,11 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("parse JSONC: %w", err)
 	}
 	defaultMaxObjectSize := DefaultMaxObjectSize
+	defaultMaxBlobSize := DefaultMaxBlobSize
 	cfg := &Config{
 		TokenAudience:        DefaultAudience,
 		MaxObjectSize:        &defaultMaxObjectSize,
+		MaxBlobSize:          &defaultMaxBlobSize,
 		CredentialsDirectory: DefaultCredentialsDirectory,
 		GitHubUserAnnotation: DefaultGitHubUserAnnotation,
 		ListenAddress:        ":8443",
@@ -117,6 +147,16 @@ func (c *Config) validate() error {
 		}
 		c.MaxObjectSizeBytes = maximumObjectSize.Value()
 	}
+	if c.MaxBlobSize != nil {
+		maximumBlobSize, err := resource.ParseQuantity(*c.MaxBlobSize)
+		if err != nil || maximumBlobSize.Sign() <= 0 {
+			return errors.New("maxBlobSize must be a positive quantity or null")
+		}
+		c.MaxBlobSizeBytes = maximumBlobSize.Value()
+	}
+	if err := c.validateOIDC(); err != nil {
+		return err
+	}
 	if !filepath.IsAbs(c.CredentialsDirectory) || !filepath.IsAbs(c.StorageDirectory) {
 		return errors.New("credentialsDirectory and storageDirectory must be absolute")
 	}
@@ -125,6 +165,7 @@ func (c *Config) validate() error {
 	for group, credentials := range map[string]map[string]Credential{
 		"gitRepository":       c.Credentials.GitRepository,
 		"objectStorageBucket": c.Credentials.ObjectStorageBucket,
+		"containerRegistry":   c.Credentials.ContainerRegistry,
 	} {
 		for name, credential := range credentials {
 			if name == "encryption-key" {
@@ -160,6 +201,36 @@ func (c *Config) validate() error {
 	return nil
 }
 
+// validateOIDC defaults and validates the optional OIDC issuers. Tokens are
+// routed by their iss claim, so issuer URLs must be unique.
+func (c *Config) validateOIDC() error {
+	seen := make(map[string]bool, len(c.OIDCIssuers))
+	for index := range c.OIDCIssuers {
+		settings := &c.OIDCIssuers[index]
+		issuer, err := url.Parse(settings.IssuerURL)
+		if err != nil || issuer.Scheme != "https" || issuer.Host == "" || issuer.User != nil || issuer.RawQuery != "" || issuer.Fragment != "" {
+			return fmt.Errorf("oidcIssuers[%d].issuerURL must be an HTTPS URL without credentials, query, or fragment", index)
+		}
+		if seen[settings.IssuerURL] {
+			return fmt.Errorf("oidcIssuers[%d].issuerURL duplicates another issuer", index)
+		}
+		seen[settings.IssuerURL] = true
+		if settings.ClientID == "" {
+			return fmt.Errorf("oidcIssuers[%d].clientID must not be empty", index)
+		}
+		if settings.UsernameClaim == "" {
+			settings.UsernameClaim = DefaultOIDCUsernameClaim
+		}
+		if settings.GroupsClaim == "" {
+			settings.GroupsClaim = DefaultOIDCGroupsClaim
+		}
+		if settings.CAFile != "" && !filepath.IsAbs(settings.CAFile) {
+			return fmt.Errorf("oidcIssuers[%d].caFile must be absolute", index)
+		}
+	}
+	return nil
+}
+
 // validateCredentialOrigin defaults and validates a credential's trusted network boundary.
 func validateCredentialOrigin(group string, credential *Credential) error {
 	if credential.Origin == "" {
@@ -169,6 +240,19 @@ func validateCredentialOrigin(group string, credential *Credential) error {
 		case "gcsDefault", "gcsServiceAccount":
 			credential.Origin = DefaultGCSOrigin
 		}
+	}
+	if credential.TokenOrigin != "" {
+		if credential.Kind != "registryBasic" {
+			return errors.New("tokenOrigin is only valid for registryBasic credentials")
+		}
+		tokenOrigin, err := NormalizeOrigin(credential.TokenOrigin)
+		if err != nil {
+			return errors.New("tokenOrigin must be an HTTP or HTTPS origin")
+		}
+		credential.TokenOrigin = tokenOrigin
+	}
+	if credential.Kind == "registryBasic" && credential.Origin == "" {
+		return errors.New("registryBasic credentials require an origin")
 	}
 	// AWS origins depend on the bucket region and are resolved when a resource
 	// selects the credential. All other kinds have a complete origin here.
@@ -232,6 +316,7 @@ func validateKind(group, kind string) error {
 	allowed := map[string]map[string]bool{
 		"gitRepository":       {"githubApp": true, "githubUser": true},
 		"objectStorageBucket": {"awsAccessKey": true, "awsDefault": true, "gcsDefault": true, "gcsServiceAccount": true},
+		"containerRegistry":   {"awsAccessKey": true, "awsDefault": true, "gcsDefault": true, "gcsServiceAccount": true, "registryBasic": true},
 	}
 	if !allowed[group][kind] {
 		return fmt.Errorf("unsupported kind %q", kind)
@@ -293,10 +378,15 @@ func secureFiles(directory string, names []string) (map[string][]byte, error) {
 // Credential resolves a named credential when the namespace is permitted.
 func (c *Config) Credential(group, name, namespace string) (Credential, error) {
 	var entries map[string]Credential
-	if group == "gitRepository" {
+	switch group {
+	case "gitRepository":
 		entries = c.Credentials.GitRepository
-	} else {
+	case "containerRegistry":
+		entries = c.Credentials.ContainerRegistry
+	case "objectStorageBucket":
 		entries = c.Credentials.ObjectStorageBucket
+	default:
+		return Credential{}, fmt.Errorf("unknown credential group %q", group)
 	}
 	credential, ok := entries[name]
 	if !ok {
@@ -316,4 +406,33 @@ func (c *Config) ReadCredentialFiles(name string, files ...string) (map[string][
 		return nil, errors.New("invalid credential path")
 	}
 	return secureFiles(filepath.Join(c.CredentialsDirectory, name), files)
+}
+
+// CredentialRevision hashes the kind, files, and bound endpoint of the
+// credential named name, so clients are rebuilt when any of them changes.
+func (c *Config) CredentialRevision(name string, credential Credential, endpoint string) (string, error) {
+	files := map[string][]string{
+		"awsAccessKey":      {"access-key-id", "secret-access-key", "session-token"},
+		"gcsServiceAccount": {"service-account.json"},
+		"registryBasic":     {"username", "password"},
+	}[credential.Kind]
+	digest := sha256.New()
+	_, _ = digest.Write([]byte(credential.Kind))
+	_, _ = digest.Write([]byte{0})
+	_, _ = digest.Write([]byte(endpoint))
+	contents, err := c.ReadCredentialFiles(name, files...)
+	if err != nil && credential.Kind == "awsAccessKey" && errors.Is(err, os.ErrNotExist) {
+		files = files[:2]
+		contents, err = c.ReadCredentialFiles(name, files...)
+	}
+	if err != nil {
+		return "", err
+	}
+	for _, file := range files {
+		_, _ = digest.Write([]byte{0})
+		_, _ = digest.Write([]byte(file))
+		_, _ = digest.Write([]byte{0})
+		_, _ = digest.Write(contents[file])
+	}
+	return hex.EncodeToString(digest.Sum(nil)), nil
 }

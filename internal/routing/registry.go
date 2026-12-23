@@ -11,6 +11,7 @@ import (
 
 	"github.com/sourcegateway/sourcegateway/api/v1alpha1"
 	"github.com/sourcegateway/sourcegateway/internal/objectstore"
+	"github.com/sourcegateway/sourcegateway/internal/oci"
 	"github.com/sourcegateway/sourcegateway/internal/policy"
 )
 
@@ -47,6 +48,21 @@ type ObjectSource struct {
 	Backend            v1alpha1.ObjectBackend
 	Policy             *policy.Policy
 	Provider           objectstore.ObjectProvider
+	Capacity           int64
+	TTL                time.Duration
+	Requests           *RequestGate
+	ProviderRequests   *RequestGate // Held while using Provider so a replaced Provider is closed only after its requests finish.
+	CredentialRevision string
+}
+
+// RegistrySource is the serving configuration for a container registry.
+type RegistrySource struct {
+	Namespace          string
+	Name               string
+	CacheBucket        string // Object cache partition for this registry's digest-addressed content.
+	Backend            v1alpha1.RegistryBackend
+	Policy             *policy.Policy
+	Provider           oci.Backend
 	Capacity           int64
 	TTL                time.Duration
 	Requests           *RequestGate
@@ -117,8 +133,9 @@ func (g *RequestGate) CloseAndWait(ctx context.Context) error {
 
 // Snapshot is an immutable view of all currently served resources.
 type Snapshot struct {
-	Git     map[string]*GitSource
-	Objects map[string]*ObjectSource
+	Git        map[string]*GitSource
+	Objects    map[string]*ObjectSource
+	Registries map[string]*RegistrySource // Keyed by "<namespace>/<name>".
 }
 
 // Registry publishes routing snapshots and owns resource request gates.
@@ -134,7 +151,7 @@ type Registry struct {
 // NewRegistry creates an empty unpublished registry.
 func NewRegistry() *Registry {
 	return &Registry{
-		snapshot:     &Snapshot{Git: map[string]*GitSource{}, Objects: map[string]*ObjectSource{}},
+		snapshot:     &Snapshot{Git: map[string]*GitSource{}, Objects: map[string]*ObjectSource{}, Registries: map[string]*RegistrySource{}},
 		requestGates: make(map[string]*RequestGate), gitStates: make(map[string]*GitState), refreshes: make(chan struct{}, 64),
 	}
 }

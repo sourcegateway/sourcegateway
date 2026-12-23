@@ -919,16 +919,16 @@ func (h *s3Handler) requestAllowed(response http.ResponseWriter, request *http.R
 
 // authorize evaluates and audits an object policy without logging object topology.
 func (h *s3Handler) authorize(source *routing.ObjectSource, identity auth.Identity, request policy.Request) bool {
-	allowed, matched, err := source.Policy.Authorize(policy.ServiceAccount{Namespace: identity.Namespace, Name: identity.Name, UID: identity.UID}, request)
+	account, user := policySubjects(identity)
+	allowed, matched, err := source.Policy.Authorize(account, user, request)
 	reason := "no matching rule"
 	if err != nil {
 		reason = "evaluation failure"
 	} else if allowed {
 		reason = "matched"
 	}
-	h.logger.Info("authorization decision", "service_account_namespace", identity.Namespace, "service_account_name", identity.Name,
-		"service_account_uid", identity.UID, "source_namespace", source.Namespace, "source_name", source.Name, "operation", request.Operation,
-		"policy_revision", source.Policy.Revision(), "allowed", allowed, "reason", reason, "matched_rules", matched)
+	h.logger.Info("authorization decision", append(identityAttributes(identity), "source_namespace", source.Namespace, "source_name", source.Name, "operation", request.Operation,
+		"policy_revision", source.Policy.Revision(), "allowed", allowed, "reason", reason, "matched_rules", matched)...)
 	return allowed && err == nil
 }
 

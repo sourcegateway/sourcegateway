@@ -22,6 +22,7 @@ import (
 	"github.com/sourcegateway/sourcegateway/internal/auth"
 	"github.com/sourcegateway/sourcegateway/internal/config"
 	"github.com/sourcegateway/sourcegateway/internal/objectcache"
+	"github.com/sourcegateway/sourcegateway/internal/policy"
 	"github.com/sourcegateway/sourcegateway/internal/routing"
 	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
 )
@@ -29,6 +30,7 @@ import (
 // Server hosts the authenticated application and operational HTTP endpoints.
 type Server struct {
 	registry           *routing.Registry
+	registryHandler    *registryHandler
 	authenticator      *auth.Authenticator
 	logger             *slog.Logger
 	apiReady           func(context.Context) error
@@ -79,10 +81,15 @@ func New(cfg *config.Config, registry *routing.Registry, authenticator *auth.Aut
 	// Keep application authentication separate from unauthenticated operations endpoints.
 	git := &gitHandler{registry: registry, logger: logger, tmpDir: tmpDir}
 	s3 := &s3Handler{registry: registry, logger: logger, tmpDir: tmpDir, cache: objectCache, maxObjectSize: cfg.MaxObjectSizeBytes, multipart: newMultipartStore(), locks: newObjectLocks()}
+	containerRegistry := newRegistryHandler(registry, logger, tmpDir, objectCache, cfg.MaxBlobSizeBytes)
+	server.registryHandler = containerRegistry
 	application := http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		if strings.HasPrefix(request.URL.Path, "/git/") {
+		switch {
+		case strings.HasPrefix(request.URL.Path, "/git/"):
 			git.ServeHTTP(response, request)
-		} else {
+		case auth.IsRegistryPath(request.URL.Path):
+			containerRegistry.ServeHTTP(response, request)
+		default:
 			s3.ServeHTTP(response, request)
 		}
 	})
@@ -118,9 +125,12 @@ func setTransferDeadline(response http.ResponseWriter, request *http.Request, ti
 	_ = controller.SetWriteDeadline(deadline)
 }
 
-// RetainObjectBuckets evicts cached objects whose source is no longer configured.
+// RetainObjectBuckets evicts cached objects and tags whose source is no longer
+// configured. Buckets include registry cache partitions.
 func (s *Server) RetainObjectBuckets(buckets map[string]bool) {
 	s.objectCache.RetainBuckets(buckets)
+	s.registryHandler.tags.retain(buckets)
+	s.registryHandler.referrers.retain(buckets)
 }
 
 // Start serves requests until cancellation or a listener failure.
@@ -269,5 +279,36 @@ func (s *Server) metrics(objectCache *objectcache.Cache) http.HandlerFunc {
 			_, _ = fmt.Fprintf(response, "sourcegateway_object_cache_entries{bucket=%s} %d\n", label, stats.Entries)
 			_, _ = fmt.Fprintf(response, "sourcegateway_object_cache_bytes{bucket=%s} %d\n", label, stats.Bytes)
 		}
+		_, _ = fmt.Fprintln(response, "# HELP sourcegateway_registry_cache_entries Complete cached registry manifests and blobs.")
+		_, _ = fmt.Fprintln(response, "# TYPE sourcegateway_registry_cache_entries gauge")
+		_, _ = fmt.Fprintln(response, "# HELP sourcegateway_registry_cache_bytes Bytes occupied by cached registry manifests and blobs.")
+		_, _ = fmt.Fprintln(response, "# TYPE sourcegateway_registry_cache_bytes gauge")
+		registries := make([]string, 0, len(snapshot.Registries))
+		for key := range snapshot.Registries {
+			registries = append(registries, key)
+		}
+		sort.Strings(registries)
+		for _, key := range registries {
+			source := snapshot.Registries[key]
+			stats := cacheStats[source.CacheBucket]
+			labels := fmt.Sprintf("namespace=%s,name=%s", strconv.Quote(source.Namespace), strconv.Quote(source.Name))
+			_, _ = fmt.Fprintf(response, "sourcegateway_registry_cache_entries{%s} %d\n", labels, stats.Entries)
+			_, _ = fmt.Fprintf(response, "sourcegateway_registry_cache_bytes{%s} %d\n", labels, stats.Bytes)
+		}
 	}
+}
+
+// policySubjects converts an authenticated identity into the policy caller:
+// a user for OIDC identities and a ServiceAccount otherwise.
+func policySubjects(identity auth.Identity) (*policy.ServiceAccount, *policy.User) {
+	if identity.IsUser() {
+		return nil, &policy.User{Issuer: identity.Issuer, Name: identity.Username, Subject: identity.Subject, Groups: identity.Groups}
+	}
+	return &policy.ServiceAccount{Namespace: identity.Namespace, Name: identity.Name, UID: identity.UID}, nil
+}
+
+// identityAttributes names the caller in authorization audit logs.
+func identityAttributes(identity auth.Identity) []any {
+	return []any{"principal", identity.Principal(), "service_account_namespace", identity.Namespace, "service_account_name", identity.Name,
+		"service_account_uid", identity.UID, "user", identity.Username, "user_issuer", identity.Issuer}
 }

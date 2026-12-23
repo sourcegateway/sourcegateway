@@ -44,11 +44,18 @@ type s3Provider struct {
 }
 
 // NewS3 creates an S3-compatible provider for backend.
-func NewS3(ctx context.Context, cfg *config.Config, namespace string, backend v1alpha1.ObjectBackend) (ObjectProvider, error) {
-	credential, err := cfg.Credential("objectStorageBucket", backend.Credential, namespace)
+func NewS3(ctx context.Context, cfg *config.Config, credential config.Credential, backend v1alpha1.ObjectBackend) (ObjectProvider, error) {
+	client, err := NewS3Client(ctx, cfg, credential, backend)
 	if err != nil {
 		return nil, err
 	}
+	return &s3Provider{client: client, bucket: backend.Bucket}, nil
+}
+
+// NewS3Client creates an S3 client for backend with the credential it names,
+// restricted to the credential's origin and same-origin redirects. cfg reads
+// the credential's files.
+func NewS3Client(ctx context.Context, cfg *config.Config, credential config.Credential, backend v1alpha1.ObjectBackend) (*s3.Client, error) {
 	origin, err := ResolveOrigin(ctx, backend, credential)
 	endpoint, endpointOrigin, endpointErr := config.NormalizeEndpoint(backend.Endpoint)
 	if err != nil || endpointErr != nil || endpoint != backend.Endpoint || endpointOrigin != origin {
@@ -75,13 +82,12 @@ func NewS3(ctx context.Context, cfg *config.Config, namespace string, backend v1
 	if err != nil {
 		return nil, err
 	}
-	client := s3.NewFromConfig(awsCfg, func(options *s3.Options) {
+	return s3.NewFromConfig(awsCfg, func(options *s3.Options) {
 		options.UsePathStyle = true
 		if backend.Endpoint != "" {
 			options.BaseEndpoint = aws.String(backend.Endpoint)
 		}
-	})
-	return &s3Provider{client: client, bucket: backend.Bucket}, nil
+	}), nil
 }
 
 // HeadBucket checks that the configured bucket is accessible.

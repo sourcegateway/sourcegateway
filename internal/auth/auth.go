@@ -27,11 +27,29 @@ var (
 
 const maximumCachedTokens = 4096
 
-// Identity names an authenticated Kubernetes ServiceAccount.
+// Identity names an authenticated Kubernetes ServiceAccount or OIDC user.
+// ServiceAccount fields are empty for users and user fields are empty for
+// ServiceAccounts.
 type Identity struct {
 	Namespace string
 	Name      string
 	UID       string
+	Issuer    string
+	Username  string
+	Subject   string
+	Groups    []string
+}
+
+// IsUser reports whether the identity is an OIDC user.
+func (i Identity) IsUser() bool { return i.Subject != "" }
+
+// Principal returns a stable label for logs and upload ownership. Users are
+// qualified by issuer, because two issuers may assert the same subject.
+func (i Identity) Principal() string {
+	if i.IsUser() {
+		return "user:" + i.Issuer + "#" + i.Subject
+	}
+	return "serviceaccount:" + i.UID
 }
 
 // Reviewer submits Kubernetes TokenReview requests.
@@ -60,22 +78,39 @@ type cacheEntry struct {
 	expires  time.Time
 }
 
-// Authenticator validates and briefly caches ServiceAccount tokens.
+// Authenticator validates and briefly caches ServiceAccount tokens and,
+// when configured, validates OIDC ID tokens.
 type Authenticator struct {
 	reviewer Reviewer
+	oidc     map[string]*OIDCVerifier
 	audience string
 	now      func() time.Time
 	mu       sync.Mutex
 	cache    map[[32]byte]cacheEntry
 }
 
-// New constructs an Authenticator for the required token audience.
-func New(reviewer Reviewer, audience string) *Authenticator {
-	return &Authenticator{reviewer: reviewer, audience: audience, now: time.Now, cache: make(map[[32]byte]cacheEntry)}
+// New constructs an Authenticator for the required ServiceAccount token
+// audience that also accepts ID tokens from each verifier's issuer. Issuer
+// URLs are unique; configuration validation rejects duplicates.
+func New(reviewer Reviewer, audience string, issuers ...*OIDCVerifier) *Authenticator {
+	oidc := make(map[string]*OIDCVerifier, len(issuers))
+	for _, verifier := range issuers {
+		oidc[verifier.settings.IssuerURL] = verifier
+	}
+	return &Authenticator{reviewer: reviewer, oidc: oidc, audience: audience, now: time.Now, cache: make(map[[32]byte]cacheEntry)}
 }
 
-// Authenticate validates a bearer token and returns its ServiceAccount identity.
+// Authenticate validates an ID token from a configured OIDC issuer, chosen by
+// its iss claim, or a ServiceAccount token, and returns its identity.
 func (a *Authenticator) Authenticate(ctx context.Context, token string) (Identity, error) {
+	if verifier := a.oidc[tokenIssuer(token)]; verifier != nil {
+		return verifier.Verify(ctx, token)
+	}
+	return a.authenticateServiceAccount(ctx, token)
+}
+
+// authenticateServiceAccount validates a token with TokenReview, caching results briefly.
+func (a *Authenticator) authenticateServiceAccount(ctx context.Context, token string) (Identity, error) {
 	if token == "" {
 		return Identity{}, ErrInvalid
 	}
@@ -183,20 +218,30 @@ func IdentityFromContext(ctx context.Context) (Identity, bool) {
 	return identity, ok
 }
 
-// Middleware authenticates bearer tokens before invoking the next handler.
+// IsRegistryPath reports whether path belongs to the OCI Distribution API.
+func IsRegistryPath(path string) bool {
+	return path == "/v2" || strings.HasPrefix(path, "/v2/")
+}
+
+// Middleware authenticates a token before invoking the next handler. The
+// token arrives as a Bearer credential or as the password of Basic
+// credentials, so Git credential helpers and docker login work too.
 func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		header := request.Header.Get("Authorization")
-		if !strings.HasPrefix(header, "Bearer ") || strings.Contains(strings.TrimPrefix(header, "Bearer "), " ") {
-			writeAuthError(response, http.StatusUnauthorized)
+		token, ok := bearerToken(request.Header.Get("Authorization"))
+		if !ok {
+			token, ok = basicPassword(request)
+		}
+		if !ok {
+			writeAuthError(response, request, http.StatusUnauthorized)
 			return
 		}
-		identity, err := a.Authenticate(request.Context(), strings.TrimPrefix(header, "Bearer "))
+		identity, err := a.Authenticate(request.Context(), token)
 		if err != nil {
 			if errors.Is(err, ErrUnavailable) {
-				writeAuthError(response, http.StatusServiceUnavailable)
+				writeAuthError(response, request, http.StatusServiceUnavailable)
 			} else {
-				writeAuthError(response, http.StatusUnauthorized)
+				writeAuthError(response, request, http.StatusUnauthorized)
 			}
 			return
 		}
@@ -204,10 +249,44 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-// writeAuthError emits a non-cacheable authentication failure.
-func writeAuthError(response http.ResponseWriter, status int) {
-	response.Header().Set("Content-Type", "text/plain; charset=utf-8")
+// bearerToken extracts a single-token Bearer credential.
+func bearerToken(header string) (string, bool) {
+	token := strings.TrimPrefix(header, "Bearer ")
+	if !strings.HasPrefix(header, "Bearer ") || token == "" || strings.Contains(token, " ") {
+		return "", false
+	}
+	return token, true
+}
+
+// basicPassword extracts the token a client sends as its Basic password; the username is ignored.
+func basicPassword(request *http.Request) (string, bool) {
+	_, password, ok := request.BasicAuth()
+	if !ok || password == "" || strings.ContainsAny(password, " \t\r\n") {
+		return "", false
+	}
+	return password, true
+}
+
+// writeAuthError emits a non-cacheable authentication failure. A 401
+// challenges for Basic credentials, which makes Git ask its credential helper;
+// registry requests get the OCI error envelope.
+func writeAuthError(response http.ResponseWriter, request *http.Request, status int) {
 	response.Header().Set("Cache-Control", "no-store")
+	if status == http.StatusUnauthorized {
+		response.Header().Set("WWW-Authenticate", `Basic realm="Source Gateway"`)
+	}
+	if !IsRegistryPath(request.URL.Path) {
+		response.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		response.WriteHeader(status)
+		_, _ = response.Write([]byte(http.StatusText(status) + "\n"))
+		return
+	}
+	code := "UNAUTHORIZED"
+	if status != http.StatusUnauthorized {
+		code = "UNAVAILABLE"
+	}
+	response.Header().Set("Content-Type", "application/json")
+	response.Header().Set("Docker-Distribution-API-Version", "registry/2.0")
 	response.WriteHeader(status)
-	_, _ = response.Write([]byte(http.StatusText(status) + "\n"))
+	_, _ = fmt.Fprintf(response, `{"errors":[{"code":%q,"message":%q}]}`+"\n", code, strings.ToLower(http.StatusText(status)))
 }

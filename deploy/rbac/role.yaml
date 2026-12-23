@@ -17,6 +17,7 @@ rules:
 - apiGroups:
   - sourcegateway.dev
   resources:
+  - containerregistries
   - gitrepositories
   - objectstoragebuckets
   verbs:
@@ -25,6 +26,7 @@ rules:
 - apiGroups:
   - sourcegateway.dev
   resources:
+  - containerregistries/status
   - gitrepositories/status
   - objectstoragebuckets/status
   verbs:

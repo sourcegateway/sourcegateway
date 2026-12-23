@@ -30,11 +30,18 @@ type gcsProvider struct {
 }
 
 // NewGCS creates a Google Cloud Storage provider for backend.
-func NewGCS(ctx context.Context, cfg *config.Config, namespace string, backend v1alpha1.ObjectBackend) (ObjectProvider, error) {
-	credential, err := cfg.Credential("objectStorageBucket", backend.Credential, namespace)
+func NewGCS(ctx context.Context, cfg *config.Config, credential config.Credential, backend v1alpha1.ObjectBackend) (ObjectProvider, error) {
+	client, err := NewGCSClient(ctx, cfg, credential, backend)
 	if err != nil {
 		return nil, err
 	}
+	return &gcsProvider{client: client, bucket: client.Bucket(backend.Bucket)}, nil
+}
+
+// NewGCSClient creates a Google Cloud Storage client for backend with the
+// credential it names, restricted to the credential's origin. cfg reads the
+// credential's files. Close the client when done.
+func NewGCSClient(ctx context.Context, cfg *config.Config, credential config.Credential, backend v1alpha1.ObjectBackend) (*storage.Client, error) {
 	origin, err := ResolveOrigin(ctx, backend, credential)
 	endpoint, endpointOrigin, endpointErr := config.NormalizeEndpoint(backend.Endpoint)
 	if err != nil || endpointErr != nil || endpoint != backend.Endpoint || endpointOrigin != origin {
@@ -58,11 +65,7 @@ func NewGCS(ctx context.Context, cfg *config.Config, namespace string, backend v
 	if backend.Endpoint != "" {
 		storageOptions = append(storageOptions, option.WithEndpoint(backend.Endpoint))
 	}
-	client, err := storage.NewClient(ctx, storageOptions...)
-	if err != nil {
-		return nil, err
-	}
-	return &gcsProvider{client: client, bucket: client.Bucket(backend.Bucket)}, nil
+	return storage.NewClient(ctx, storageOptions...)
 }
 
 // HeadBucket checks that the configured bucket is accessible.

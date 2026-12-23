@@ -14,6 +14,7 @@ import (
 	"github.com/google/cel-go/cel"
 	"github.com/google/cel-go/checker"
 	"github.com/google/cel-go/common/ast"
+	"github.com/google/cel-go/common/types"
 	"github.com/sourcegateway/sourcegateway/api/v1alpha1"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
@@ -37,16 +38,30 @@ type ServiceAccount struct {
 	UID       string
 }
 
+// User identifies a caller authenticated by an OIDC ID token.
+type User struct {
+	Issuer  string
+	Name    string
+	Subject string
+	Groups  []string
+}
+
 // Request describes an operation presented for authorization.
 type Request struct {
-	Operation string
-	Branch    string
-	Create    bool
-	Delete    bool
-	Force     bool
-	Bucket    string
-	Key       string
-	Size      int64
+	Operation      string
+	Branch         string
+	Create         bool
+	Delete         bool
+	Force          bool
+	Bucket         string
+	Key            string
+	Size           int64
+	Repository     string
+	Tag            string
+	Digest         string
+	Subject        string
+	ArtifactType   string
+	PreviousDigest string
 }
 
 // compiledRule pairs a named operation set with an executable CEL program.
@@ -54,6 +69,9 @@ type compiledRule struct {
 	name       string
 	operations map[string]struct{}
 	program    cel.Program
+	// readsAccount and readsUser record whether the expression reads sa or
+	// user, so a failure caused only by the absent caller is not reported.
+	readsAccount, readsUser bool
 }
 
 // rule is the resource-neutral input to policy compilation.
@@ -72,6 +90,7 @@ type Policy struct {
 	revision          string
 	validOperation    operationValidator
 	accountDescriptor protoreflect.MessageDescriptor
+	userDescriptor    protoreflect.MessageDescriptor
 	requestDescriptor protoreflect.MessageDescriptor
 }
 
@@ -118,19 +137,36 @@ func CompileObject(apiRules []v1alpha1.ObjectAuthorizationRule) (*Policy, error)
 	})
 }
 
+// CompileRegistry validates and compiles container registry authorization rules into a policy.
+func CompileRegistry(apiRules []v1alpha1.RegistryAuthorizationRule) (*Policy, error) {
+	rules := make([]rule, len(apiRules))
+	for index, apiRule := range apiRules {
+		rules[index] = rule{name: apiRule.Name, operations: apiRule.Operations, allow: apiRule.Allow}
+	}
+	return compile(rules, validRegistryOperation, []*descriptorpb.FieldDescriptorProto{
+		messageField("operation", 1, descriptorpb.FieldDescriptorProto_TYPE_STRING),
+		messageField("repository", 2, descriptorpb.FieldDescriptorProto_TYPE_STRING),
+		messageField("tag", 3, descriptorpb.FieldDescriptorProto_TYPE_STRING),
+		messageField("digest", 4, descriptorpb.FieldDescriptorProto_TYPE_STRING),
+		messageField("subject", 5, descriptorpb.FieldDescriptorProto_TYPE_STRING),
+		messageField("artifactType", 6, descriptorpb.FieldDescriptorProto_TYPE_STRING),
+		messageField("previousDigest", 7, descriptorpb.FieldDescriptorProto_TYPE_STRING),
+	})
+}
+
 // compile validates normalized authorization rules for one resource kind.
 func compile(rules []rule, valid operationValidator, requestFields []*descriptorpb.FieldDescriptorProto) (*Policy, error) {
 	if len(rules) > maxRules {
 		return nil, fmt.Errorf("policy has more than %d rules", maxRules)
 	}
-	environment, accountDescriptor, requestDescriptor, err := newEnvironment(requestFields)
+	environment, descriptors, err := newEnvironment(requestFields)
 	if err != nil {
 		return nil, err
 	}
 	hash := sha256.New()
 	result := &Policy{
 		rules: make([]compiledRule, 0, len(rules)), validOperation: valid,
-		accountDescriptor: accountDescriptor, requestDescriptor: requestDescriptor,
+		accountDescriptor: descriptors.account, userDescriptor: descriptors.user, requestDescriptor: descriptors.request,
 	}
 	names := make(map[string]struct{}, len(rules))
 	// Validate resource bounds before constructing each executable rule.
@@ -171,11 +207,23 @@ func compile(rules []rule, valid operationValidator, requestFields []*descriptor
 			}
 			operations[operation] = struct{}{}
 		}
-		result.rules = append(result.rules, compiledRule{name: rule.name, operations: operations, program: program})
+		readsAccount, readsUser := principalReferences(parsed.NativeRep().Expr())
+		result.rules = append(result.rules, compiledRule{name: rule.name, operations: operations, program: program, readsAccount: readsAccount, readsUser: readsUser})
 		_, _ = fmt.Fprintf(hash, "%s\x00%s\x00%s\x00", rule.name, strings.Join(rule.operations, ","), rule.allow)
 	}
 	result.revision = hex.EncodeToString(hash.Sum(nil))[:16]
 	return result, nil
+}
+
+// principalReferences reports whether an expression reads the sa or user variables.
+func principalReferences(expression ast.Expr) (account, user bool) {
+	ast.PostOrderVisit(expression, ast.NewExprVisitor(func(expr ast.Expr) {
+		if expr.Kind() == ast.IdentKind {
+			account = account || expr.AsIdent() == "sa"
+			user = user || expr.AsIdent() == "user"
+		}
+	}))
+	return account, user
 }
 
 // expressionComplexity counts AST nodes and literal regular-expression bytes.
@@ -215,18 +263,35 @@ func validObjectOperation(operation string) bool {
 	}
 }
 
+// validRegistryOperation reports whether operation belongs to the container registry policy vocabulary.
+func validRegistryOperation(operation string) bool {
+	switch operation {
+	case "registry.pull", "registry.create", "registry.update", "registry.delete":
+		return true
+	default:
+		return false
+	}
+}
+
 // Revision returns a stable digest of the source rules.
 func (p *Policy) Revision() string { return p.revision }
 
-// Authorize evaluates applicable rules and returns the names that allowed the request.
-func (p *Policy) Authorize(account ServiceAccount, request Request) (bool, []string, error) {
+// Authorize evaluates applicable rules for the caller, a ServiceAccount or an
+// OIDC user, and returns the names that allowed the request. Exactly one of
+// account and user is non-nil; the other is null in CEL, so a rule that reads
+// its fields cannot evaluate and does not match.
+//
+// Rules are evaluated independently: one that fails to evaluate does not
+// match, but never vetoes another. Because rules only allow, this cannot grant
+// more than the matching rules do. When no rule matched, the error reports
+// rules that failed for a reason other than reading the absent caller.
+func (p *Policy) Authorize(account *ServiceAccount, user *User, request Request) (bool, []string, error) {
+	if (account == nil) == (user == nil) {
+		return false, nil, errors.New("authorization needs exactly one caller")
+	}
 	if !p.validOperation(request.Operation) {
 		return false, nil, errors.New("unknown operation")
 	}
-	accountValue := dynamicpb.NewMessage(p.accountDescriptor)
-	setString(accountValue, "namespace", account.Namespace)
-	setString(accountValue, "name", account.Name)
-	setString(accountValue, "uid", account.UID)
 	requestValue := dynamicpb.NewMessage(p.requestDescriptor)
 	for index := range p.requestDescriptor.Fields().Len() {
 		field := p.requestDescriptor.Fields().Get(index)
@@ -247,59 +312,109 @@ func (p *Policy) Authorize(account ServiceAccount, request Request) (bool, []str
 			requestValue.Set(field, protoreflect.ValueOfString(request.Key))
 		case "size":
 			requestValue.Set(field, protoreflect.ValueOfInt64(request.Size))
+		case "repository":
+			requestValue.Set(field, protoreflect.ValueOfString(request.Repository))
+		case "tag":
+			requestValue.Set(field, protoreflect.ValueOfString(request.Tag))
+		case "digest":
+			requestValue.Set(field, protoreflect.ValueOfString(request.Digest))
+		case "subject":
+			requestValue.Set(field, protoreflect.ValueOfString(request.Subject))
+		case "artifactType":
+			requestValue.Set(field, protoreflect.ValueOfString(request.ArtifactType))
+		case "previousDigest":
+			requestValue.Set(field, protoreflect.ValueOfString(request.PreviousDigest))
 		}
 	}
-	activation := map[string]any{
-		"sa":      accountValue,
-		"request": requestValue,
+	activation := map[string]any{"sa": types.NullValue, "user": types.NullValue, "request": requestValue}
+	if account != nil {
+		accountValue := dynamicpb.NewMessage(p.accountDescriptor)
+		setString(accountValue, "namespace", account.Namespace)
+		setString(accountValue, "name", account.Name)
+		setString(accountValue, "uid", account.UID)
+		activation["sa"] = accountValue
+	} else {
+		userValue := dynamicpb.NewMessage(p.userDescriptor)
+		setString(userValue, "name", user.Name)
+		setString(userValue, "subject", user.Subject)
+		setString(userValue, "issuer", user.Issuer)
+		groups := userValue.Mutable(p.userDescriptor.Fields().ByName("groups")).List()
+		for _, group := range user.Groups {
+			groups.Append(protoreflect.ValueOfString(group))
+		}
+		activation["user"] = userValue
 	}
 	// A request is allowed when at least one applicable rule evaluates true.
 	matched := make([]string, 0)
+	var failures []error
 	for _, rule := range p.rules {
 		if _, applies := rule.operations[request.Operation]; !applies {
 			continue
 		}
 		value, _, err := rule.program.Eval(activation)
 		if err != nil {
-			return false, nil, err
+			readsAbsentCaller := account == nil && rule.readsAccount || user == nil && rule.readsUser
+			if !readsAbsentCaller {
+				failures = append(failures, fmt.Errorf("rule %q: %w", rule.name, err))
+			}
+			continue
 		}
 		allowed, ok := value.Value().(bool)
 		if !ok {
-			return false, nil, errors.New("CEL result was not bool")
+			failures = append(failures, fmt.Errorf("rule %q: CEL result was not bool", rule.name))
+			continue
 		}
 		if allowed {
 			matched = append(matched, rule.name)
 		}
 	}
-	return len(matched) != 0, matched, nil
+	if len(matched) != 0 {
+		return true, matched, nil
+	}
+	return false, matched, errors.Join(failures...)
 }
 
-// newEnvironment builds a CEL environment with one domain's request fields.
-func newEnvironment(requestFields []*descriptorpb.FieldDescriptorProto) (*cel.Env, protoreflect.MessageDescriptor, protoreflect.MessageDescriptor, error) {
+// environmentDescriptors names the message types bound to CEL variables.
+type environmentDescriptors struct {
+	account, user, request protoreflect.MessageDescriptor
+}
+
+// newEnvironment builds a CEL environment with the sa and user variables and
+// one domain's request fields.
+func newEnvironment(requestFields []*descriptorpb.FieldDescriptorProto) (*cel.Env, environmentDescriptors, error) {
+	groups := messageField("groups", 3, descriptorpb.FieldDescriptorProto_TYPE_STRING)
+	groups.Label = descriptorpb.FieldDescriptorProto_LABEL_REPEATED.Enum()
+	messages := []*descriptorpb.DescriptorProto{
+		{Name: proto.String("ServiceAccount"), Field: []*descriptorpb.FieldDescriptorProto{
+			messageField("namespace", 1, descriptorpb.FieldDescriptorProto_TYPE_STRING),
+			messageField("name", 2, descriptorpb.FieldDescriptorProto_TYPE_STRING),
+			messageField("uid", 3, descriptorpb.FieldDescriptorProto_TYPE_STRING),
+		}},
+		{Name: proto.String("Request"), Field: requestFields},
+		{Name: proto.String("User"), Field: []*descriptorpb.FieldDescriptorProto{
+			messageField("name", 1, descriptorpb.FieldDescriptorProto_TYPE_STRING),
+			messageField("subject", 2, descriptorpb.FieldDescriptorProto_TYPE_STRING),
+			groups,
+			messageField("issuer", 4, descriptorpb.FieldDescriptorProto_TYPE_STRING),
+		}},
+	}
 	file, err := protodesc.NewFile(&descriptorpb.FileDescriptorProto{
-		Syntax:  proto.String("proto3"),
-		Name:    proto.String("sourcegateway/policy/types.proto"),
-		Package: proto.String("sourcegateway.policy"),
-		MessageType: []*descriptorpb.DescriptorProto{
-			{Name: proto.String("ServiceAccount"), Field: []*descriptorpb.FieldDescriptorProto{
-				messageField("namespace", 1, descriptorpb.FieldDescriptorProto_TYPE_STRING),
-				messageField("name", 2, descriptorpb.FieldDescriptorProto_TYPE_STRING),
-				messageField("uid", 3, descriptorpb.FieldDescriptorProto_TYPE_STRING),
-			}},
-			{Name: proto.String("Request"), Field: requestFields},
-		},
+		Syntax:      proto.String("proto3"),
+		Name:        proto.String("sourcegateway/policy/types.proto"),
+		Package:     proto.String("sourcegateway.policy"),
+		MessageType: messages,
 	}, nil)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, environmentDescriptors{}, err
 	}
-	accountDescriptor := file.Messages().ByName("ServiceAccount")
-	requestDescriptor := file.Messages().ByName("Request")
+	descriptors := environmentDescriptors{account: file.Messages().ByName("ServiceAccount"), user: file.Messages().ByName("User"), request: file.Messages().ByName("Request")}
 	environment, err := cel.NewEnv(
-		cel.Types(dynamicpb.NewMessage(accountDescriptor), dynamicpb.NewMessage(requestDescriptor)),
-		cel.Variable("sa", cel.ObjectType(string(accountDescriptor.FullName()))),
-		cel.Variable("request", cel.ObjectType(string(requestDescriptor.FullName()))),
+		cel.Types(dynamicpb.NewMessage(descriptors.account), dynamicpb.NewMessage(descriptors.user), dynamicpb.NewMessage(descriptors.request)),
+		cel.Variable("sa", cel.ObjectType(string(descriptors.account.FullName()))),
+		cel.Variable("user", cel.ObjectType(string(descriptors.user.FullName()))),
+		cel.Variable("request", cel.ObjectType(string(descriptors.request.FullName()))),
 	)
-	return environment, accountDescriptor, requestDescriptor, err
+	return environment, descriptors, err
 }
 
 // messageField creates an optional protobuf field descriptor.

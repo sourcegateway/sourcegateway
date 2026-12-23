@@ -13,10 +13,10 @@ rules:
     resources: [tokenreviews]
     verbs: [create]
   - apiGroups: [sourcegateway.dev]
-    resources: [gitrepositories, objectstoragebuckets]
+    resources: [gitrepositories, objectstoragebuckets, containerregistries]
     verbs: [list, watch]
   - apiGroups: [sourcegateway.dev]
-    resources: [gitrepositories/status, objectstoragebuckets/status]
+    resources: [gitrepositories/status, objectstoragebuckets/status, containerregistries/status]
     verbs: [update]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

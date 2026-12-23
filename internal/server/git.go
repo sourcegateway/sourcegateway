@@ -40,9 +40,7 @@ type hookContext struct {
 	Repository string                          `json:"repository"`
 	Upstream   string                          `json:"upstream"`
 	AuthHeader string                          `json:"authHeader"`
-	Namespace  string                          `json:"namespace"`
-	Name       string                          `json:"name"`
-	UID        string                          `json:"uid"`
+	Identity   auth.Identity                   `json:"identity"`
 	Rules      []v1alpha1.GitAuthorizationRule `json:"rules"`
 	AuditPath  string                          `json:"auditPath"`
 }
@@ -114,7 +112,8 @@ func (h *gitHandler) findSource(requestPath string) (string, *routing.GitSource)
 // readAllowed authorizes and audits repository reads.
 func (h *gitHandler) readAllowed(response http.ResponseWriter, request *http.Request, source *routing.GitSource) bool {
 	identity, _ := auth.IdentityFromContext(request.Context())
-	allowed, matched, err := source.Policy.Authorize(policy.ServiceAccount{Namespace: identity.Namespace, Name: identity.Name, UID: identity.UID}, policy.Request{Operation: "git.read"})
+	account, user := policySubjects(identity)
+	allowed, matched, err := source.Policy.Authorize(account, user, policy.Request{Operation: "git.read"})
 	h.audit(identity, source, "git.read", allowed && err == nil, matched, err)
 	if err != nil || !allowed {
 		http.Error(response, "forbidden", http.StatusForbidden)
@@ -170,7 +169,7 @@ func (h *gitHandler) rpc(response http.ResponseWriter, request *http.Request, so
 		identity, _ = auth.IdentityFromContext(request.Context())
 		encoded, err := json.Marshal(hookContext{
 			Repository: source.MirrorPath, Upstream: source.UpstreamURL, AuthHeader: source.AuthHeader,
-			Namespace: identity.Namespace, Name: identity.Name, UID: identity.UID, Rules: source.Rules, AuditPath: auditPath,
+			Identity: identity, Rules: source.Rules, AuditPath: auditPath,
 		})
 		if err != nil {
 			http.Error(response, "internal error", http.StatusInternalServerError)
@@ -415,14 +414,18 @@ func validateRefCommand(ctx context.Context, hook hookContext, compiled *policy.
 			force = ancestry.Run() != nil
 		}
 	}
-	allowed, matched, err := compiled.Authorize(policy.ServiceAccount{Namespace: hook.Namespace, Name: hook.Name, UID: hook.UID}, policy.Request{
+	account, user := policySubjects(hook.Identity)
+	allowed, matched, err := compiled.Authorize(account, user, policy.Request{
 		Operation: "git.push", Branch: strings.TrimPrefix(command.ref, "refs/heads/"), Create: create, Delete: deleteRef, Force: force,
 	})
-	if err != nil {
-		return matched, "evaluation failure", errors.New("policy evaluation failed")
-	}
 	if !allowed {
-		return matched, "no matching rule", errors.New("policy denied push")
+		// A rule that could not evaluate, such as a ServiceAccount rule for an
+		// OIDC user, does not match; the client sees an ordinary denial.
+		reason := "no matching rule"
+		if err != nil {
+			reason = "evaluation failure"
+		}
+		return matched, reason, errors.New("policy denied push")
 	}
 	return matched, "matched", nil
 }
@@ -510,9 +513,8 @@ func (h *gitHandler) logPushAudits(identity auth.Identity, source *routing.GitSo
 		return
 	}
 	for _, audit := range audits {
-		h.logger.Info("authorization decision", "service_account_namespace", identity.Namespace, "service_account_name", identity.Name,
-			"service_account_uid", identity.UID, "source_namespace", source.Namespace, "source_name", source.Name, "operation", "git.push",
-			"policy_revision", source.Policy.Revision(), "allowed", audit.Allowed, "reason", audit.Reason, "matched_rules", audit.Matched)
+		h.logger.Info("authorization decision", append(identityAttributes(identity), "source_namespace", source.Namespace, "source_name", source.Name, "operation", "git.push",
+			"policy_revision", source.Policy.Revision(), "allowed", audit.Allowed, "reason", audit.Reason, "matched_rules", audit.Matched)...)
 	}
 }
 
@@ -574,7 +576,6 @@ func (h *gitHandler) audit(identity auth.Identity, source *routing.GitSource, op
 	} else if allowed {
 		reason = "matched"
 	}
-	h.logger.Info("authorization decision", "service_account_namespace", identity.Namespace, "service_account_name", identity.Name,
-		"service_account_uid", identity.UID, "source_namespace", source.Namespace, "source_name", source.Name, "operation", operation,
-		"policy_revision", source.Policy.Revision(), "allowed", allowed, "reason", reason, "matched_rules", matched)
+	h.logger.Info("authorization decision", append(identityAttributes(identity), "source_namespace", source.Namespace, "source_name", source.Name, "operation", operation,
+		"policy_revision", source.Policy.Revision(), "allowed", allowed, "reason", reason, "matched_rules", matched)...)
 }

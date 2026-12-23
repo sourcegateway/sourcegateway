@@ -63,4 +63,11 @@ headroom. The PVC is enabled by default. Set `persistence.enabled=false` to use
 ephemeral `emptyDir` storage when rebuilding all local data after pod replacement
 is acceptable. Object writes default to a 15 MiB limit; increase
 `config.maxObjectSize` when workloads require larger objects, or set it to
-`null` to rely on upstream limits and transfer timeouts.
+`null` to rely on upstream limits and transfer timeouts. Container registry blobs
+default to a 4 GiB limit, set by `config.maxBlobSize`.
+
+`config.oidcIssuers` accepts ID tokens from OpenID Connect issuers, and
+`credentials.containerRegistry` holds credentials for container registry
+backends; `docs/configuration.md` describes both. The chart has no value for
+mounting an issuer's `caFile`, so issuers must use certificates the system
+roots trust.

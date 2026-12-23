@@ -24,3 +24,16 @@ config:
       example-gcs:
         kind: gcsDefault
         namespaces: [agents]
+    containerRegistry:
+      example-ghcr:
+        kind: registryBasic
+        namespaces: [agents]
+        origin: https://ghcr.io
+        secretName: example-ghcr
+      example-images-s3:
+        kind: awsDefault
+        namespaces: [platform]
+  oidcIssuers:
+    - issuerURL: https://login.example.com
+      clientID: sourcegateway
+      usernameClaim: email

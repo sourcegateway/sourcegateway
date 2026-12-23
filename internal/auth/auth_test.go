@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -52,7 +53,7 @@ func TestAuthenticateValidatesAndCaches(t *testing.T) {
 	authenticator.now = func() time.Time { return now }
 
 	identity, err := authenticator.Authenticate(t.Context(), token)
-	if err != nil || identity != (Identity{Namespace: "agents", Name: "builder", UID: "uid-1"}) {
+	if err != nil || !reflect.DeepEqual(identity, Identity{Namespace: "agents", Name: "builder", UID: "uid-1"}) {
 		t.Fatalf("Authenticate() = %#v, %v", identity, err)
 	}
 	if _, err := authenticator.Authenticate(t.Context(), token); err != nil || reviewer.calls != 1 {

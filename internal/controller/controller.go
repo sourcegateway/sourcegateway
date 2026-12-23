@@ -66,8 +66,14 @@ type bucketStatusUpdate struct {
 	status v1alpha1.ObjectStorageBucketStatus
 }
 
-// +kubebuilder:rbac:groups=sourcegateway.dev,resources=gitrepositories;objectstoragebuckets,verbs=list;watch
-// +kubebuilder:rbac:groups=sourcegateway.dev,resources=gitrepositories/status;objectstoragebuckets/status,verbs=update
+// registryStatusUpdate defers a registry status write until after publication.
+type registryStatusUpdate struct {
+	registry *v1alpha1.ContainerRegistry
+	status   v1alpha1.ContainerRegistryStatus
+}
+
+// +kubebuilder:rbac:groups=sourcegateway.dev,resources=gitrepositories;objectstoragebuckets;containerregistries,verbs=list;watch
+// +kubebuilder:rbac:groups=sourcegateway.dev,resources=gitrepositories/status;objectstoragebuckets/status;containerregistries/status,verbs=update
 
 // SetupWithManager registers resource controllers and refresh handling.
 func (r *Reconciler) SetupWithManager(controllerManager controllerruntime.Manager) error {
@@ -75,6 +81,9 @@ func (r *Reconciler) SetupWithManager(controllerManager controllerruntime.Manage
 		return err
 	}
 	if err := controllerruntime.NewControllerManagedBy(controllerManager).For(&v1alpha1.ObjectStorageBucket{}).Complete(r); err != nil {
+		return err
+	}
+	if err := controllerruntime.NewControllerManagedBy(controllerManager).For(&v1alpha1.ContainerRegistry{}).Complete(r); err != nil {
 		return err
 	}
 	return controllerManager.Add(manager.RunnableFunc(func(ctx context.Context) error {
@@ -120,10 +129,15 @@ func (r *Reconciler) rebuild(ctx context.Context) error {
 	if err := r.List(ctx, &buckets); err != nil {
 		return err
 	}
+	var registries v1alpha1.ContainerRegistryList
+	if err := r.List(ctx, &registries); err != nil {
+		return err
+	}
 	current := r.Registry.Load()
-	next := &routing.Snapshot{Git: make(map[string]*routing.GitSource), Objects: make(map[string]*routing.ObjectSource)}
+	next := &routing.Snapshot{Git: make(map[string]*routing.GitSource), Objects: make(map[string]*routing.ObjectSource), Registries: make(map[string]*routing.RegistrySource)}
 	var gitStatuses []gitStatusUpdate
 	var bucketStatuses []bucketStatusUpdate
+	var registryStatuses []registryStatusUpdate
 
 	// Detect derived bucket-name collisions before reconciling either owner.
 	collisions := make(map[string]int)
@@ -152,6 +166,13 @@ func (r *Reconciler) rebuild(ctx context.Context) error {
 			bucketStatuses = append(bucketStatuses, bucketStatusUpdate{bucket: bucket, status: status})
 		}
 	}
+	for i := range registries.Items {
+		registry := &registries.Items[i]
+		status, updateStatus := r.reconcileRegistry(ctx, registry, current, next)
+		if updateStatus {
+			registryStatuses = append(registryStatuses, registryStatusUpdate{registry: registry, status: status})
+		}
+	}
 	if err := r.retireSources(ctx, current, next); err != nil {
 		// next won't be published, so close the providers this reconcile
 		// created for it. They have served no requests. Providers reused
@@ -161,11 +182,17 @@ func (r *Reconciler) rebuild(ctx context.Context) error {
 				closeProvider(source.Provider)
 			}
 		}
+		for _, source := range next.Registries {
+			if !usesRegistryProvider(current, source.Provider) {
+				_ = source.Provider.Close()
+			}
+		}
 		return err
 	}
 	// Publish serving state before advertising resource status.
 	r.Registry.Publish(next)
 	closeReplacedProviders(current, next)
+	closeReplacedRegistryProviders(current, next)
 	for _, update := range gitStatuses {
 		if err := r.updateGitStatus(ctx, update.repository, update.status); err != nil && !apierrors.IsConflict(err) {
 			controllerruntime.LoggerFrom(ctx).Error(err, "GitRepository status update failed", "namespace", update.repository.Namespace, "name", update.repository.Name)
@@ -174,6 +201,11 @@ func (r *Reconciler) rebuild(ctx context.Context) error {
 	for _, update := range bucketStatuses {
 		if err := r.updateBucketStatus(ctx, update.bucket, update.status); err != nil && !apierrors.IsConflict(err) {
 			controllerruntime.LoggerFrom(ctx).Error(err, "ObjectStorageBucket status update failed", "namespace", update.bucket.Namespace, "name", update.bucket.Name)
+		}
+	}
+	for _, update := range registryStatuses {
+		if err := r.updateRegistryStatus(ctx, update.registry, update.status); err != nil && !apierrors.IsConflict(err) {
+			controllerruntime.LoggerFrom(ctx).Error(err, "ContainerRegistry status update failed", "namespace", update.registry.Namespace, "name", update.registry.Name)
 		}
 	}
 	return nil
@@ -458,7 +490,7 @@ func (r *Reconciler) reconcileBucket(ctx context.Context, bucket *v1alpha1.Objec
 		return status, true, nil
 	}
 	setCondition(&status.Conditions, bucket.Generation, "CredentialsReady", true, "Loaded")
-	credentialRevision, err := objectstore.CredentialRevision(r.Config, bucket.Namespace, backend)
+	credentialRevision, err := r.Config.CredentialRevision(backend.Credential, credentialConfig, backend.Endpoint)
 	if err != nil {
 		setCondition(&status.Conditions, bucket.Generation, "CredentialsReady", false, "CredentialsInvalid")
 		setCondition(&status.Conditions, bucket.Generation, "UpstreamReady", false, "Blocked")
@@ -471,9 +503,9 @@ func (r *Reconciler) reconcileBucket(ctx context.Context, bucket *v1alpha1.Objec
 	if old := current.Objects[name]; old != nil && old.Namespace == bucket.Namespace && old.Name == bucket.Name && reflect.DeepEqual(old.Backend, backend) && old.CredentialRevision == credentialRevision {
 		objectProvider, providerRequests = old.Provider, old.ProviderRequests
 	} else if backend.Provider == "s3" {
-		objectProvider, err = objectstore.NewS3(ctx, r.Config, bucket.Namespace, backend)
+		objectProvider, err = objectstore.NewS3(ctx, r.Config, credentialConfig, backend)
 	} else {
-		objectProvider, err = objectstore.NewGCS(ctx, r.Config, bucket.Namespace, backend)
+		objectProvider, err = objectstore.NewGCS(ctx, r.Config, credentialConfig, backend)
 	}
 	if err == nil {
 		upstreamContext, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -532,13 +564,24 @@ func (r *Reconciler) retireSources(ctx context.Context, current, next *routing.S
 			return err
 		}
 	}
+	for key, source := range current.Registries {
+		if next.Registries[key] != nil {
+			continue
+		}
+		if err := r.Registry.Retire(ctx, source.Requests); err != nil {
+			return err
+		}
+	}
 	if err := r.cleanupGitStorage(next); err != nil {
 		return err
 	}
 	if r.RetainObjectBuckets != nil {
-		buckets := make(map[string]bool, len(next.Objects))
+		buckets := make(map[string]bool, len(next.Objects)+len(next.Registries))
 		for bucket := range next.Objects {
 			buckets[bucket] = true
+		}
+		for _, source := range next.Registries {
+			buckets[source.CacheBucket] = true
 		}
 		r.RetainObjectBuckets(buckets)
 	}
@@ -714,6 +757,10 @@ func conditionMessage(reason string) string {
 		return "The derived bucket name collides with another ObjectStorageBucket; rename one of the resources."
 	case "CacheInvalid":
 		return "Cache capacity and TTL must be positive, and capacity cannot exceed the global object cache capacity."
+	case "ServingCached":
+		return "The upstream is unavailable; only content already in the local cache can be served."
+	case "ConditionalWritesUnsupported":
+		return "The bucket accepted a conditional write it should have rejected, so concurrent index publication would be unsafe."
 	default:
 		return "Source Gateway reported this condition."
 	}
@@ -726,6 +773,15 @@ func (r *Reconciler) updateGitStatus(ctx context.Context, repository *v1alpha1.G
 	}
 	repository.Status = status
 	return r.Status().Update(ctx, repository)
+}
+
+// updateRegistryStatus writes status only when it has changed.
+func (r *Reconciler) updateRegistryStatus(ctx context.Context, registry *v1alpha1.ContainerRegistry, status v1alpha1.ContainerRegistryStatus) error {
+	if reflect.DeepEqual(registry.Status, status) {
+		return nil
+	}
+	registry.Status = status
+	return r.Status().Update(ctx, registry)
 }
 
 // updateBucketStatus writes status only when it has changed.

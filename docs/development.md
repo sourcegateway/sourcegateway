@@ -6,7 +6,7 @@ description: "Set up the offline localhost stack, run checks, regenerate APIs, a
 
 # Development
 
-Install [mise](https://mise.jdx.dev/), Git, OpenSSL, and tmux, then run `make setup` once while network access is available. Mise installs the pinned Go, Helm, kubeconform, rclone, Overmind, and SeaweedFS versions; Go installs the pinned envtest binaries. Vendored kubeconform fixtures live under `tests/kubeconform`. After setup, the development stack is localhost-only and requires neither Docker nor external hosts.
+Install [mise](https://mise.jdx.dev/), Git, OpenSSL, and tmux, then run `make setup` once while network access is available. Mise installs the pinned Go, Helm, kubeconform, rclone, Overmind, SeaweedFS, ocimage, crane, oras, and Zot versions; Go installs the pinned envtest binaries. Vendored kubeconform fixtures live under `tests/kubeconform`. After setup, the development stack is localhost-only and requires neither Docker nor external hosts.
 
 Source Gateway targets Kubernetes 1.37. Upstream envtest assets currently end
 at 1.36.2, so controller end-to-end tests use that latest published version.
@@ -16,7 +16,13 @@ Set `ENVTEST_VERSION` when a newer installed envtest version is available.
 make dev
 ```
 
-The single [Procfile](https://github.com/sourcegateway/sourcegateway/blob/main/Procfile.dev) runs an envtest API server/etcd with the CRDs, SeaweedFS as an S3 backend, a local HTTPS Git server, and Source Gateway. State defaults to `tmp/dev`; the stack binds its services to loopback and explicitly permits SeaweedFS's HTTP origin. Use `make e2e` for an isolated offline stack and end-to-end Git, object, policy, metrics, and recovery checks.
+The single [Procfile](https://github.com/sourcegateway/sourcegateway/blob/main/Procfile.dev) runs an envtest API server/etcd with the CRDs, SeaweedFS as an S3 backend, a local HTTPS Git server, a minimal HTTPS OIDC issuer, a standalone Zot registry as an upstream fixture, and Source Gateway. State defaults to `tmp/dev`; the stack binds its services to loopback and explicitly permits the SeaweedFS and Zot HTTP origins.
+
+Use `make e2e` for an isolated offline stack and end-to-end Git, object, container registry, policy, metrics, and recovery checks.
+
+The registry checks push with ocimage, read with crane, attach and discover referrers with oras, and never use Podplane Registry. A stub `syft` keeps ocimage's SBOM referrers offline.
+
+`make e2e-docker` runs the same test plus Docker CLI login, push, and pull checks against a throwaway Docker daemon with its own data, exec, and socket directories and no bridge or iptables changes. It needs Linux, Docker Engine, and passwordless `sudo`. To use another daemon that can reach the gateway on loopback, run `scripts/e2e.sh` with `SOURCEGATEWAY_E2E_DOCKER_HOST` set to its socket. Docker treats loopback registries as insecure, so these checks do not verify the gateway's certificate; the other clients do.
 
 ## Checks and generation
 

@@ -26,7 +26,7 @@ KUBECONFORM_SCHEMA_VERSION := 1.30.0
 export PATH := $(CURDIR)/bin:$(PATH)
 export NONO_NO_UPDATE_CHECK := 1
 
-.PHONY: help setup setup-tools fmt lint precommit test build build-dev image-binaries image generate validate-generated helm dev e2e clean
+.PHONY: help setup setup-tools fmt lint precommit test build build-dev image-binaries image generate validate-generated helm dev e2e e2e-docker clean
 
 help: ## Show available targets
 	@echo "Usage: make <target>"
@@ -49,8 +49,9 @@ setup-tools: ## Install pinned development tools with mise and Go
 fmt: ## Format Go source files
 	@go fmt ./...
 
-lint: ## Run golangci-lint
+lint: ## Run golangci-lint and ShellCheck
 	@go tool golangci-lint run --timeout=5m
+	@shellcheck scripts/*.sh scripts/dev/*.sh scripts/git-hooks/*
 
 precommit: ## Run fast read-only formatting, generation, and lint checks
 	@unformatted=$$(gofmt -l $$(find . -name '*.go' -not -path './bin/*' -not -path './tmp/*')); \
@@ -74,6 +75,7 @@ build: ## Build Source Gateway with immutable build metadata
 build-dev: build ## Build the binary and offline development helpers
 	@go build -trimpath -o $(BINDIR)/dev-envtest ./cmd/dev-envtest
 	@go build -trimpath -o $(BINDIR)/dev-git ./cmd/dev-git
+	@go build -trimpath -o $(BINDIR)/dev-oidc ./cmd/dev-oidc
 	@go build -trimpath -o $(BINDIR)/e2e ./tests/e2e
 
 image-binaries: ## Cross-compile binaries for the production image
@@ -134,9 +136,11 @@ helm: ## Lint, render, and strictly validate the Helm chart
 	@helm template sourcegateway deploy/helm --kube-version $(KUBERNETES_VERSION) --namespace sourcegateway -f deploy/helm/values-example.yaml \
 		--set 'networkPolicy.metricsIngressFrom[0].namespaceSelector.matchLabels.kubernetes\.io/metadata\.name=monitoring' >tmp/helm-metrics.yaml
 	@test "$$(grep -c '^kind: PersistentVolumeClaim$$' tmp/helm.yaml)" -eq 1
-	@test "$$(grep -c '^kind: CustomResourceDefinition$$' tmp/helm.yaml)" -eq 2
-	@test "$$(grep -c '^kind: CustomResourceDefinition$$' tmp/helm-crds.yaml)" -eq 2
-	@test "$$(grep -c '^kind:' tmp/helm-crds.yaml)" -eq 2
+	@test "$$(grep -c '^kind: CustomResourceDefinition$$' tmp/helm.yaml)" -eq 3
+	@test "$$(grep -c '^kind: CustomResourceDefinition$$' tmp/helm-crds.yaml)" -eq 3
+	@test "$$(grep -c '^kind:' tmp/helm-crds.yaml)" -eq 3
+	@grep -q '"example-ghcr"' tmp/helm.yaml
+	@grep -q '"issuerURL": "https://login.example.com"' tmp/helm.yaml
 	@test "$$(grep -c '^kind: CustomResourceDefinition$$' tmp/helm-gateway.yaml || true)" -eq 0
 	@test "$$(grep -c '^kind: Deployment$$' tmp/helm-gateway.yaml)" -eq 1
 	@test "$$(grep -c '^kind: Service$$' tmp/helm-gateway.yaml)" -eq 1
@@ -161,7 +165,7 @@ helm: ## Lint, render, and strictly validate the Helm chart
 	@test "$$(grep -c '^[[:space:]]*- name: sourcegateway$$' tmp/helm.yaml)" -eq 1
 	@! grep -q 'secret-projection\|sync-secrets\|CHOWN' tmp/helm.yaml
 	@! grep -q 'secrets-store.csi.k8s.io' tmp/helm-secrets.yaml
-	@test "$$(grep -c '^[[:space:]]*defaultMode: 0400$$' tmp/helm-secrets.yaml)" -eq 4
+	@test "$$(grep -c '^[[:space:]]*defaultMode: 0400$$' tmp/helm-secrets.yaml)" -eq 5
 	@if helm template sourcegateway deploy/helm --kube-version $(KUBERNETES_VERSION) --namespace sourcegateway -f deploy/helm/values-example.yaml \
 		--set encryptionKey.secretName=duplicate >/dev/null 2>&1; then echo "expected duplicate secret source rejection" >&2; exit 1; fi
 	@if helm template sourcegateway deploy/helm --kube-version $(KUBERNETES_VERSION) --namespace sourcegateway -f deploy/helm/values-example.yaml \
@@ -182,6 +186,9 @@ dev: build-dev ## Run the offline development stack interactively
 
 e2e: build-dev ## Run the isolated offline end-to-end test
 	@ENVTEST_VERSION=$(ENVTEST_VERSION) bash scripts/e2e.sh
+
+e2e-docker: build-dev ## Run the end-to-end test plus Docker CLI checks on an isolated daemon (Linux, passwordless sudo)
+	@ENVTEST_VERSION=$(ENVTEST_VERSION) bash scripts/e2e-docker.sh
 
 clean: ## Remove generated local build and test artifacts
 	@rm -rf bin tmp coverage.out

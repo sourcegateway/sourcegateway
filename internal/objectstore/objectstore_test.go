@@ -22,42 +22,6 @@ import (
 	"google.golang.org/api/googleapi"
 )
 
-// TestCredentialRevisionTracksRotationAndOptionalSessionToken verifies credential hashing.
-func TestCredentialRevisionTracksRotationAndOptionalSessionToken(t *testing.T) {
-	root := t.TempDir()
-	credentialDirectory := filepath.Join(root, "object")
-	if err := os.Mkdir(credentialDirectory, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	writeCredential := func(name, value string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(credentialDirectory, name), []byte(value), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeCredential("access-key-id", "first")
-	writeCredential("secret-access-key", "secret")
-	cfg := &config.Config{
-		CredentialsDirectory: root,
-		Credentials: config.Credentials{ObjectStorageBucket: map[string]config.Credential{
-			"object": {Kind: "awsAccessKey", Namespaces: []string{"agents"}, Origin: "https://s3.us-east-1.amazonaws.com"},
-		}},
-	}
-	backend := v1alpha1.ObjectBackend{Credential: "object"}
-	first, err := CredentialRevision(cfg, "agents", backend)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeCredential("access-key-id", "rotated")
-	second, err := CredentialRevision(cfg, "agents", backend)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first == second {
-		t.Fatal("credential rotation did not change the provider revision")
-	}
-}
-
 // TestResolveOriginDefaultsAWSAndGCS checks provider defaults and exact overrides.
 func TestResolveOriginDefaultsAWSAndGCS(t *testing.T) {
 	tests := []struct {
@@ -109,7 +73,7 @@ func TestS3ProviderPreservesEndpointPath(t *testing.T) {
 		}},
 	}
 	backend := v1alpha1.ObjectBackend{Provider: "s3", Endpoint: server.URL + "/api", Region: "us-east-1", Bucket: "bucket", Credential: "object"}
-	provider, err := NewS3(t.Context(), cfg, "agents", backend)
+	provider, err := NewS3(t.Context(), cfg, cfg.Credentials.ObjectStorageBucket["object"], backend)
 	if err != nil {
 		t.Fatal(err)
 	}

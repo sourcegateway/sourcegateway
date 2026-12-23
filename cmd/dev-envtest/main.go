@@ -48,6 +48,9 @@ func run(parent context.Context, arguments []string) error {
 	apiArguments.Set("service-account-key-file", *serviceAccountKey)
 	apiArguments.Set("service-account-issuer", "https://sourcegateway.dev/envtest")
 	apiArguments.Set("api-audiences", "sourcegateway.dev")
+	// Keep the control plane loopback-only even when the host's default route
+	// is unusable, such as a link-local gateway in an offline sandbox.
+	apiArguments.Set("advertise-address", "127.0.0.1")
 	_, err := environment.Start()
 	if err != nil {
 		return fmt.Errorf("start envtest: %w", err)

@@ -29,18 +29,22 @@ service:
   port: 443
   annotations: {}
 
+# Gateway settings; docs/configuration.md describes every field.
 config:
   tokenAudience: sourcegateway.dev
   objectCacheCapacity: 20Gi
   maxObjectSize: 15Mi
+  maxBlobSize: 4Gi
   credentialsDirectory: /var/run/sourcegateway/secrets
   githubUserAnnotation: sourcegateway.dev/github-user
   listenAddress: ":8443"
   metricsAddress: ":9443"
   storageDirectory: /var/lib/sourcegateway
+  oidcIssuers: []
   credentials:
     gitRepository: {}
     objectStorageBucket: {}
+    containerRegistry: {}
 
 # The selected source must expose a file named encryption-key at its volume root.
 encryptionKey:

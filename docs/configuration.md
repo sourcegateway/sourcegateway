@@ -19,13 +19,15 @@ Plaintext upstreams require a separate, exact `--allow-insecure-upstream=<origin
 | `tokenAudience` | `sourcegateway.dev` |
 | `objectCacheCapacity` | Required positive Kubernetes quantity; chart default `20Gi`. |
 | `maxObjectSize` | Positive Kubernetes quantity limiting puts, copies, and completed multipart objects; default `15Mi`. Set `null` for no gateway limit. |
+| `maxBlobSize` | Positive Kubernetes quantity limiting container image blobs pushed or fetched through a `ContainerRegistry`; default `4Gi`. Set `null` for no gateway limit. |
 | `credentialsDirectory` | `/var/run/sourcegateway/secrets`, absolute. |
 | `githubUserAnnotation` | `sourcegateway.dev/github-user`. |
 | `listenAddress` | `:8443` |
 | `metricsAddress` | `:9443` |
 | `storageDirectory` | `/var/lib/sourcegateway`, absolute. |
 | `tlsCertificateFile`, `tlsPrivateKeyFile` | Required serving TLS paths. |
-| `credentials` | Credential names grouped under `gitRepository` and `objectStorageBucket`. |
+| `oidcIssuers` | Optional list of OIDC issuers whose users can call every route; see [OIDC](#oidc). |
+| `credentials` | Credential names grouped under `gitRepository`, `objectStorageBucket`, and `containerRegistry`. |
 
 ### Credentials
 
@@ -35,7 +37,25 @@ Git credentials default to `https://github.com`; set `origin` for GitHub Enterpr
 
 GCS credentials default to `https://storage.googleapis.com`. AWS credentials default to the regional S3 dual-stack origin resolved by the AWS SDK. Set `origin` for a custom S3 service. A resource may omit `spec.backend.endpoint` or provide a base URL, including a path, on that effective origin. Valid kinds are `awsAccessKey`, `awsDefault`, `gcsDefault`, and `gcsServiceAccount`.
 
+Container registry credentials accept the AWS and GCS kinds above for bucket backends, and `registryBasic` for upstream registries. An upstream registry needs no credential: omit `spec.backend.credential` and Source Gateway connects anonymously, including anonymous tokens from services such as Docker Hub's. `registryBasic` requires `origin`, the registry's origin, and is sent as Basic credentials to the registry or to its Docker token service when that service has the same origin. Set `tokenOrigin` to also trust a token service on another origin, such as `https://auth.docker.io` for Docker Hub.
+
 Credential files and formats are listed in [Deployment](deployment.md).
+
+### OIDC
+
+`oidcIssuers` lets users authenticate to Git, object storage, and container registries with ID tokens. Each entry configures one issuer:
+
+| Field | Meaning |
+| --- | --- |
+| `issuerURL` | Required HTTPS issuer, unique within the list. It must equal the token's `iss` claim and serve OpenID discovery with an HTTPS `jwks_uri`. |
+| `clientID` | Required value of the token's `aud` claim. |
+| `usernameClaim` | Claim exposed as `user.name`; default `sub`. |
+| `groupsClaim` | String-array claim exposed as `user.groups`; default `groups`. |
+| `caFile` | Optional absolute path to PEM roots for the issuer instead of the system roots. |
+
+Signing keys are fetched on first use, refreshed every five minutes, and refetched at most every ten seconds when a token names an unknown key. ID tokens must use an asymmetric algorithm that discovery lists in `id_token_signing_alg_values_supported`, or RS256 when the issuer lists none.
+
+Source Gateway picks the issuer whose `issuerURL` equals a token's `iss` claim and checks the token only against that issuer's keys and settings. To move to a new issuer, list both, move clients to the new one, then remove the old entry. Rules that test `user.issuer` must allow both values until then.
 
 ### Example Config JSONC file
 
@@ -51,8 +71,12 @@ Credential files and formats are listed in [Deployment](deployment.md).
     },
     "objectStorageBucket": {
       "example-aws": {"kind": "awsAccessKey", "namespaces": ["agents"]}
+    },
+    "containerRegistry": {
+      "example-ghcr": {"kind": "registryBasic", "namespaces": ["agents"], "origin": "https://ghcr.io"}
     }
-  }
+  },
+  "oidcIssuers": [{"issuerURL": "https://login.example.com", "clientID": "sourcegateway", "usernameClaim": "email"}]
 }
 ```
 

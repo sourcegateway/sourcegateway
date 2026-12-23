@@ -2,6 +2,119 @@
 
 lockfile_version = 1
 
+[[tools."github:google/go-containerregistry"]]
+version = "0.22.1"
+backend = "github:google/go-containerregistry"
+specifiers = ["0.22.1"]
+
+[tools."github:google/go-containerregistry"."platforms.linux-arm64"]
+checksum = "sha256:898c0cff975f898a33e8c4580bdafb0e7c02c7faa33374e946762f97c4ab7110"
+checksum_source = "mise-versions"
+url = "https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/google/go-containerregistry/releases/assets/543544372"
+
+[tools."github:google/go-containerregistry"."platforms.linux-x64"]
+checksum = "sha256:0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0"
+checksum_source = "mise-versions"
+url = "https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_x86_64.tar.gz"
+url_api = "https://api.github.com/repos/google/go-containerregistry/releases/assets/543544389"
+
+[tools."github:google/go-containerregistry"."platforms.macos-arm64"]
+checksum = "sha256:2231fc8df8806d20d680ff1225db44e095a55dd6ac1ae8eced4faf4b278b78fb"
+checksum_source = "mise-versions"
+url = "https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Darwin_arm64.tar.gz"
+url_api = "https://api.github.com/repos/google/go-containerregistry/releases/assets/543544436"
+
+[tools."github:google/go-containerregistry"."platforms.macos-x64"]
+checksum = "sha256:6fedd06a648c11335f0e8b9547e4783002c30e9336047fec292942cd518bb799"
+checksum_source = "mise-versions"
+url = "https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Darwin_x86_64.tar.gz"
+url_api = "https://api.github.com/repos/google/go-containerregistry/releases/assets/543544434"
+
+[[tools."github:podplane/ocimage"]]
+version = "1.0.9"
+backend = "github:podplane/ocimage"
+specifiers = ["1.0.9"]
+
+[tools."github:podplane/ocimage"."platforms.linux-arm64"]
+checksum = "sha256:cfffc1cbf4fc24ee9503fc1e2000b14833bca83d32b5ddd8ab03280e62e03ae0"
+url = "https://github.com/podplane/ocimage/releases/download/v1.0.9/ocimage_1.0.9_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/podplane/ocimage/releases/assets/533125985"
+provenance = "github-attestations"
+
+[tools."github:podplane/ocimage"."platforms.linux-x64"]
+checksum = "sha256:bea161337ba152598430af94c49d3d276609cb1f8c7113f184526218535aa203"
+url = "https://github.com/podplane/ocimage/releases/download/v1.0.9/ocimage_1.0.9_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/podplane/ocimage/releases/assets/533125983"
+provenance = "github-attestations"
+
+[tools."github:podplane/ocimage"."platforms.macos-arm64"]
+checksum = "sha256:98c0e6389aa2e24c0a16fc04cb916a49d6c26f497f4ec41fe237eac973fa7332"
+url = "https://github.com/podplane/ocimage/releases/download/v1.0.9/ocimage_1.0.9_darwin_arm64.tar.gz"
+url_api = "https://api.github.com/repos/podplane/ocimage/releases/assets/533125984"
+provenance = "github-attestations"
+
+[tools."github:podplane/ocimage"."platforms.macos-x64"]
+checksum = "sha256:a996055fd6a423fce93055fb04300d25155e1a164bc7f2855577b773396411f8"
+url = "https://github.com/podplane/ocimage/releases/download/v1.0.9/ocimage_1.0.9_darwin_amd64.tar.gz"
+url_api = "https://api.github.com/repos/podplane/ocimage/releases/assets/533125982"
+provenance = "github-attestations"
+
+[[tools."github:project-zot/zot"]]
+version = "2.1.24"
+backend = "github:project-zot/zot"
+specifiers = ["2.1.24"]
+
+[tools."github:project-zot/zot".options]
+asset_pattern = "zot-linux-arm64"
+
+[tools."github:project-zot/zot"."platforms.linux-arm64"]
+checksum = "sha256:274b2999fe584d44a8bd004ad60450141d07edbe8763dd840e5daa17dc5776e4"
+checksum_source = "mise-versions"
+url = "https://github.com/project-zot/zot/releases/download/v2.1.24/zot-linux-arm64"
+url_api = "https://api.github.com/repos/project-zot/zot/releases/assets/841868396"
+
+[[tools."github:project-zot/zot"]]
+version = "2.1.24"
+backend = "github:project-zot/zot"
+specifiers = ["2.1.24"]
+
+[tools."github:project-zot/zot".options]
+asset_pattern = "zot-linux-amd64"
+
+[tools."github:project-zot/zot"."platforms.linux-x64"]
+checksum = "sha256:7492e83683ed74ec5ca1b62217a96d0f1ed281b78d13249fabffed4d4dabb1fa"
+url = "https://github.com/project-zot/zot/releases/download/v2.1.24/zot-linux-amd64"
+url_api = "https://api.github.com/repos/project-zot/zot/releases/assets/841869053"
+
+[[tools."github:project-zot/zot"]]
+version = "2.1.24"
+backend = "github:project-zot/zot"
+specifiers = ["2.1.24"]
+
+[tools."github:project-zot/zot".options]
+asset_pattern = "zot-darwin-arm64"
+
+[tools."github:project-zot/zot"."platforms.macos-arm64"]
+checksum = "sha256:4c3f68ed783aee768bca52293db9e6bb8b7813cd7cb161a7977023037b34acef"
+checksum_source = "mise-versions"
+url = "https://github.com/project-zot/zot/releases/download/v2.1.24/zot-darwin-arm64"
+url_api = "https://api.github.com/repos/project-zot/zot/releases/assets/841883567"
+
+[[tools."github:project-zot/zot"]]
+version = "2.1.24"
+backend = "github:project-zot/zot"
+specifiers = ["2.1.24"]
+
+[tools."github:project-zot/zot".options]
+asset_pattern = "zot-darwin-amd64"
+
+[tools."github:project-zot/zot"."platforms.macos-x64"]
+checksum = "sha256:d6f8bbbf898a951d33178fab758856eb61324e785cfc1db19d3f5b7c18b54554"
+checksum_source = "mise-versions"
+url = "https://github.com/project-zot/zot/releases/download/v2.1.24/zot-darwin-amd64"
+url_api = "https://api.github.com/repos/project-zot/zot/releases/assets/841892313"
+
 [[tools."github:seaweedfs/seaweedfs"]]
 version = "4.44"
 backend = "github:seaweedfs/seaweedfs"
@@ -94,6 +207,35 @@ checksum = "sha256:71dbc87ac9f24099a62b93570e65aa06312ba6ac8aea63b7f86e9d999edf5
 url = "https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-darwin-amd64.tar.gz"
 url_api = "https://api.github.com/repos/yannh/kubeconform/releases/assets/438612679"
 
+[[tools.oras]]
+version = "1.5.0"
+backend = "aqua:oras-project/oras"
+specifiers = ["1.5.0"]
+
+[tools.oras."platforms.linux-arm64"]
+checksum = "sha256:26a0cc897d9237b828c997b767d096798cdb46184183e20765d623edaf3eba95"
+url = "https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/oras-project/oras/releases/assets/890398834"
+provenance = "github-attestations"
+
+[tools.oras."platforms.linux-x64"]
+checksum = "sha256:a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6"
+url = "https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/oras-project/oras/releases/assets/890398931"
+provenance = "github-attestations"
+
+[tools.oras."platforms.macos-arm64"]
+checksum = "sha256:a863b01fcd45366c9eb203a4a3665675d23201ea50c86c180cfcd66c25d00360"
+url = "https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_darwin_arm64.tar.gz"
+url_api = "https://api.github.com/repos/oras-project/oras/releases/assets/890398810"
+provenance = "github-attestations"
+
+[tools.oras."platforms.macos-x64"]
+checksum = "sha256:4a3b4f6840243bdcc0b7ec6680daf55fbfa5b925182255901fc5175d65fda2f2"
+url = "https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_darwin_amd64.tar.gz"
+url_api = "https://api.github.com/repos/oras-project/oras/releases/assets/890398929"
+provenance = "github-attestations"
+
 [[tools.overmind]]
 version = "2.5.1"
 backend = "github:DarthSim/overmind"
@@ -143,3 +285,32 @@ url_api = "https://api.github.com/repos/rclone/rclone/releases/assets/296834830"
 checksum = "sha256:a2d635ef69785c889381460a16ef20255b07ef17a67c84c81fb4cb8aaf1a280f"
 url = "https://github.com/rclone/rclone/releases/download/v1.71.1/rclone-v1.71.1-osx-amd64.zip"
 url_api = "https://api.github.com/repos/rclone/rclone/releases/assets/296834738"
+
+[[tools.shellcheck]]
+version = "0.12.0"
+backend = "aqua:koalaman/shellcheck"
+specifiers = ["0.12.0"]
+
+[tools.shellcheck."platforms.linux-arm64"]
+checksum = "sha256:ce1d8583a588c1065afc6808ee2d80746d463228323281e625300b3c5df35491"
+checksum_source = "mise-versions"
+url = "https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.aarch64.tar.xz"
+url_api = "https://api.github.com/repos/koalaman/shellcheck/releases/assets/825569078"
+
+[tools.shellcheck."platforms.linux-x64"]
+checksum = "sha256:28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754"
+checksum_source = "mise-versions"
+url = "https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz"
+url_api = "https://api.github.com/repos/koalaman/shellcheck/releases/assets/825569156"
+
+[tools.shellcheck."platforms.macos-arm64"]
+checksum = "sha256:4ea9ce683eb2a3350fb87940161b0c2c15e5d98dff3f410860401c9c9664c11a"
+checksum_source = "mise-versions"
+url = "https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.darwin.aarch64.tar.xz"
+url_api = "https://api.github.com/repos/koalaman/shellcheck/releases/assets/825569010"
+
+[tools.shellcheck."platforms.macos-x64"]
+checksum = "sha256:31b90f7479ff233e612e5a30b8120bd16194bc7453e9dfdbec40328ad791850a"
+checksum_source = "mise-versions"
+url = "https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.darwin.x86_64.tar.xz"
+url_api = "https://api.github.com/repos/koalaman/shellcheck/releases/assets/825569011"

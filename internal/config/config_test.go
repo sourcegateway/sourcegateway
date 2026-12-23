@@ -329,3 +329,84 @@ func TestValidateCredentialOriginDefaultsKnownServices(t *testing.T) {
 		t.Errorf("validateCredentialOrigin(HTTP Git) = %q, %v", credential.Origin, err)
 	}
 }
+
+// TestLoadValidatesRegistrySettings covers registry credentials and OIDC boundaries.
+func TestLoadValidatesRegistrySettings(t *testing.T) {
+	for name, test := range map[string]struct {
+		replacement string
+		wantErr     string
+	}{
+		"valid":                   {replacement: `"containerRegistry": {"ghcr": {"kind": "registryBasic", "namespaces": ["agents"], "origin": "https://GHCR.io:443", "tokenOrigin": "https://ghcr.io"}}}, "oidcIssuers": [{"issuerURL": "https://login.example.com", "clientID": "sourcegateway"}, {"issuerURL": "https://new-login.example.com", "clientID": "sourcegateway", "usernameClaim": "email"}]`},
+		"basic without origin":    {replacement: `"containerRegistry": {"ghcr": {"kind": "registryBasic", "namespaces": ["agents"]}}}, "maxBlobSize": "1Gi"`, wantErr: "require an origin"},
+		"token origin elsewhere":  {replacement: `"containerRegistry": {"s3": {"kind": "awsDefault", "namespaces": ["agents"], "tokenOrigin": "https://auth.example.com"}}}, "maxBlobSize": "1Gi"`, wantErr: "only valid for registryBasic"},
+		"plaintext issuer":        {replacement: `"containerRegistry": {}}, "oidcIssuers": [{"issuerURL": "http://login.example.com", "clientID": "sourcegateway"}]`, wantErr: "HTTPS"},
+		"duplicate issuer":        {replacement: `"containerRegistry": {}}, "oidcIssuers": [{"issuerURL": "https://login.example.com", "clientID": "a"}, {"issuerURL": "https://login.example.com", "clientID": "b"}]`, wantErr: "oidcIssuers[1].issuerURL duplicates"},
+		"registry kind elsewhere": {replacement: `"objectStorageBucket": {"ghcr": {"kind": "registryBasic", "namespaces": ["agents"], "origin": "https://ghcr.io"}}}, "maxBlobSize": "1Gi"`, wantErr: "unsupported kind"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path, _ := writeConfigFixture(t)
+			raw, err := os.ReadFile(path) // #nosec G304 -- path is created by this test.
+			if err != nil {
+				t.Fatal(err)
+			}
+			updated := strings.Replace(string(raw), `"namespaces": ["agents"]}}}`, `"namespaces": ["agents"]}}, `+test.replacement, 1)
+			if err := os.WriteFile(path, []byte(updated), 0o600); err != nil { // #nosec G703 -- path is created by this test.
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if test.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+					t.Fatalf("Load() = %v; want error containing %q", err, test.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			credential, err := cfg.Credential("containerRegistry", "ghcr", "agents")
+			if err != nil || credential.Origin != "https://ghcr.io" || credential.TokenOrigin != "https://ghcr.io" {
+				t.Fatalf("registry credential = %+v, %v", credential, err)
+			}
+			issuers := cfg.OIDCIssuers
+			if len(issuers) != 2 || issuers[0].UsernameClaim != "sub" || issuers[0].GroupsClaim != "groups" || issuers[1].UsernameClaim != "email" || cfg.MaxBlobSizeBytes != 4<<30 {
+				t.Fatalf("defaults = %+v, max blob %d", issuers, cfg.MaxBlobSizeBytes)
+			}
+		})
+	}
+}
+
+// TestCredentialRevisionTracksRotationAndOptionalSessionToken verifies credential hashing.
+func TestCredentialRevisionTracksRotationAndOptionalSessionToken(t *testing.T) {
+	root := t.TempDir()
+	credentialDirectory := filepath.Join(root, "object")
+	if err := os.Mkdir(credentialDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeCredential := func(name, value string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(credentialDirectory, name), []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeCredential("access-key-id", "first")
+	writeCredential("secret-access-key", "secret")
+	cfg := &Config{
+		CredentialsDirectory: root,
+		Credentials: Credentials{ObjectStorageBucket: map[string]Credential{
+			"object": {Kind: "awsAccessKey", Namespaces: []string{"agents"}, Origin: "https://s3.us-east-1.amazonaws.com"},
+		}},
+	}
+	credential := cfg.Credentials.ObjectStorageBucket["object"]
+	first, err := cfg.CredentialRevision("object", credential, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCredential("access-key-id", "rotated")
+	second, err := cfg.CredentialRevision("object", credential, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatal("credential rotation did not change the provider revision")
+	}
+}

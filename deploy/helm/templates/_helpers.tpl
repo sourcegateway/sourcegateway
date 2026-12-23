@@ -45,5 +45,14 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- with $credential.origin }}{{- $_ := set $runtimeCredential "origin" . }}{{- end -}}
 {{- $_ := set $object $name $runtimeCredential -}}
 {{- end -}}
-{{- dict "tokenAudience" .Values.config.tokenAudience "objectCacheCapacity" .Values.config.objectCacheCapacity "maxObjectSize" .Values.config.maxObjectSize "credentialsDirectory" .Values.config.credentialsDirectory "githubUserAnnotation" .Values.config.githubUserAnnotation "listenAddress" .Values.config.listenAddress "metricsAddress" .Values.config.metricsAddress "storageDirectory" .Values.config.storageDirectory "tlsCertificateFile" (printf "/var/run/sourcegateway/tls/%s" .Values.servingTLS.certificateFile) "tlsPrivateKeyFile" (printf "/var/run/sourcegateway/tls/%s" .Values.servingTLS.privateKeyFile) "credentials" (dict "gitRepository" $git "objectStorageBucket" $object) | toPrettyJson -}}
+{{- $registry := dict -}}
+{{- range $name, $credential := .Values.config.credentials.containerRegistry -}}
+{{- $runtimeCredential := dict "kind" $credential.kind "namespaces" $credential.namespaces -}}
+{{- with $credential.origin }}{{- $_ := set $runtimeCredential "origin" . }}{{- end -}}
+{{- with $credential.tokenOrigin }}{{- $_ := set $runtimeCredential "tokenOrigin" . }}{{- end -}}
+{{- $_ := set $registry $name $runtimeCredential -}}
+{{- end -}}
+{{- $config := dict "tokenAudience" .Values.config.tokenAudience "objectCacheCapacity" .Values.config.objectCacheCapacity "maxObjectSize" .Values.config.maxObjectSize "maxBlobSize" .Values.config.maxBlobSize "credentialsDirectory" .Values.config.credentialsDirectory "githubUserAnnotation" .Values.config.githubUserAnnotation "listenAddress" .Values.config.listenAddress "metricsAddress" .Values.config.metricsAddress "storageDirectory" .Values.config.storageDirectory "tlsCertificateFile" (printf "/var/run/sourcegateway/tls/%s" .Values.servingTLS.certificateFile) "tlsPrivateKeyFile" (printf "/var/run/sourcegateway/tls/%s" .Values.servingTLS.privateKeyFile) "credentials" (dict "gitRepository" $git "objectStorageBucket" $object "containerRegistry" $registry) -}}
+{{- with .Values.config.oidcIssuers }}{{- $_ := set $config "oidcIssuers" . }}{{- end -}}
+{{- $config | toPrettyJson -}}
 {{- end -}}

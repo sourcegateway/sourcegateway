@@ -6,13 +6,10 @@ package objectstore
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -112,37 +109,6 @@ func ResolveOrigin(ctx context.Context, backend v1alpha1.ObjectBackend, credenti
 	default:
 		return "", fmt.Errorf("unsupported object provider %q", backend.Provider)
 	}
-}
-
-// CredentialRevision hashes the credential material used by a backend.
-func CredentialRevision(cfg *config.Config, namespace string, backend v1alpha1.ObjectBackend) (string, error) {
-	credential, err := cfg.Credential("objectStorageBucket", backend.Credential, namespace)
-	if err != nil {
-		return "", err
-	}
-	files := map[string][]string{
-		"awsAccessKey":      {"access-key-id", "secret-access-key", "session-token"},
-		"gcsServiceAccount": {"service-account.json"},
-	}[credential.Kind]
-	digest := sha256.New()
-	_, _ = digest.Write([]byte(credential.Kind))
-	_, _ = digest.Write([]byte{0})
-	_, _ = digest.Write([]byte(backend.Endpoint))
-	contents, err := cfg.ReadCredentialFiles(backend.Credential, files...)
-	if err != nil && credential.Kind == "awsAccessKey" && errors.Is(err, os.ErrNotExist) {
-		files = files[:2]
-		contents, err = cfg.ReadCredentialFiles(backend.Credential, files...)
-	}
-	if err != nil {
-		return "", err
-	}
-	for _, name := range files {
-		_, _ = digest.Write([]byte{0})
-		_, _ = digest.Write([]byte(name))
-		_, _ = digest.Write([]byte{0})
-		_, _ = digest.Write(contents[name])
-	}
-	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
 // mappedReadCloser translates provider SDK errors returned while streaming an object body.

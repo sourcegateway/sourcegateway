@@ -58,11 +58,22 @@ func main() {
 
 // run executes one end-to-end test harness phase.
 func run(parent context.Context, arguments []string) error {
-	if len(arguments) != 1 || (arguments[0] != "bootstrap" && arguments[0] != "trigger" && arguments[0] != "slow-refresh" && arguments[0] != "cleanup") {
-		return errors.New("usage: e2e bootstrap|trigger|slow-refresh|cleanup")
+	usage := errors.New("usage: e2e bootstrap|trigger|slow-refresh|cleanup|registry-bootstrap|registry-layout REPOSITORY|registry-wait NAME REASON")
+	if len(arguments) == 0 {
+		return usage
+	}
+	switch {
+	case len(arguments) == 1 && strings.Contains(" bootstrap trigger slow-refresh cleanup registry-bootstrap ", " "+arguments[0]+" "):
+	case len(arguments) == 2 && arguments[0] == "registry-layout":
+	case len(arguments) == 3 && arguments[0] == "registry-wait":
+	default:
+		return usage
 	}
 	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
+	if arguments[0] == "registry-layout" {
+		return registryLayout(ctx, arguments[1])
+	}
 	configuration, err := clientcmd.BuildConfigFromFlags("", os.Getenv("KUBECONFIG"))
 	if err != nil {
 		return fmt.Errorf("load kubeconfig: %w", err)
@@ -101,9 +112,15 @@ func run(parent context.Context, arguments []string) error {
 	if arguments[0] == "cleanup" {
 		return cleanup(ctx, kubeClient)
 	}
+	if arguments[0] == "registry-wait" {
+		return waitRegistry(ctx, kubeClient, arguments[1], arguments[2])
+	}
 	clientset, err := kubernetes.NewForConfig(configuration)
 	if err != nil {
 		return fmt.Errorf("create Kubernetes clientset: %w", err)
+	}
+	if arguments[0] == "registry-bootstrap" {
+		return registryBootstrap(ctx, kubeClient, clientset)
 	}
 	return bootstrap(ctx, kubeClient, clientset)
 }
@@ -112,6 +129,15 @@ func run(parent context.Context, arguments []string) error {
 func cleanup(ctx context.Context, kubeClient client.Client) error {
 	repository := &v1alpha1.GitRepository{ObjectMeta: metav1.ObjectMeta{Namespace: "agents", Name: "application"}}
 	bucket := &v1alpha1.ObjectStorageBucket{ObjectMeta: metav1.ObjectMeta{Namespace: "agents", Name: "artifacts"}}
+	var registries v1alpha1.ContainerRegistryList
+	if err := kubeClient.List(ctx, &registries, client.InNamespace("agents")); err != nil {
+		return fmt.Errorf("list registries: %w", err)
+	}
+	for i := range registries.Items {
+		if err := kubeClient.Delete(ctx, &registries.Items[i]); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete registry source: %w", err)
+		}
+	}
 	if err := kubeClient.Delete(ctx, repository); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete Git source: %w", err)
 	}
@@ -192,6 +218,7 @@ func bootstrap(ctx context.Context, kubeClient client.Client, clientset kubernet
 			Authorization: v1alpha1.GitAuthorization{Rules: []v1alpha1.GitAuthorizationRule{
 				{Name: "read", Operations: []string{"git.read"}, Allow: `sa.namespace == "agents"`},
 				{Name: "push", Operations: []string{"git.push"}, Allow: `sa.name == "agent" && request.branch.startsWith("allowed/") && !request.force && !request.delete`},
+				{Name: "developers", Operations: []string{"git.read", "git.push"}, Allow: `user.issuer == "https://127.0.0.1:9444" && "developers" in user.groups && (request.operation == "git.read" || request.branch.startsWith("people/" + user.subject + "/") && !request.force)`},
 			}},
 		},
 	}
@@ -216,6 +243,7 @@ func bootstrap(ctx context.Context, kubeClient client.Client, clientset kubernet
 			Authorization: v1alpha1.ObjectAuthorization{Rules: []v1alpha1.ObjectAuthorizationRule{
 				{Name: "buckets", Operations: []string{"bucket.list", "bucket.head"}, Allow: `sa.name == "agent"`},
 				{Name: "objects", Operations: []string{"object.list", "object.read", "object.write", "object.delete"}, Allow: `request.key.startsWith("workspaces/" + sa.name + "/")`},
+				{Name: "developers", Operations: []string{"object.read", "object.write"}, Allow: `"developers" in user.groups && request.key.startsWith("people/" + user.subject + "/")`},
 			}},
 		},
 	}

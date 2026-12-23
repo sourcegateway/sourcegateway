@@ -126,7 +126,15 @@ func runServer(parent context.Context, cfg *config.Config, allowedInsecureUpstre
 	if err != nil {
 		return fmt.Errorf("create Kubernetes client: %w", err)
 	}
-	authenticator := auth.New(auth.NewKubernetesReviewer(clientset), cfg.TokenAudience)
+	verifiers := make([]*auth.OIDCVerifier, 0, len(cfg.OIDCIssuers))
+	for _, settings := range cfg.OIDCIssuers {
+		verifier, err := auth.NewOIDCVerifier(settings)
+		if err != nil {
+			return fmt.Errorf("configure OIDC issuer %s: %w", settings.IssuerURL, err)
+		}
+		verifiers = append(verifiers, verifier)
+	}
+	authenticator := auth.New(auth.NewKubernetesReviewer(clientset), cfg.TokenAudience, verifiers...)
 	apiReady := func(ctx context.Context) error {
 		return clientset.Discovery().RESTClient().Get().AbsPath("/readyz").Do(ctx).Error()
 	}
